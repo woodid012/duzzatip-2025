@@ -1,9 +1,9 @@
 /**
- * DuzzaTip 2026 — Update Players API Route
+ * DuzzaTip — Update Players API Route
  * GET /api/update-players (admin session only)
  *
  * Fetches all AFL player rosters from the official AFL API and upserts
- * to MongoDB `2026_players` collection. Also syncs team names in squads.
+ * to MongoDB `<year>_players` collection. Also syncs team names in squads.
  */
 
 export const dynamic = "force-dynamic";
@@ -12,7 +12,7 @@ export const revalidate = 0;
 import { connectToDatabase } from "@/app/lib/mongodb";
 import { CURRENT_YEAR } from "@/app/lib/constants";
 import { getSessionUser, ADMIN_UID } from "@/app/lib/auth";
-import { AFL_COMP_SEASON_ID, getAFLToken } from "@/app/lib/lockoutShared";
+import { aflSquadUrl, getAFLToken } from "@/app/lib/lockoutShared";
 
 // AFL API team abbreviations used in our DB
 const TEAM_ABBREV = {
@@ -62,7 +62,7 @@ export async function GET(request) {
     const teamResults = await Promise.allSettled(
       menTeams.map(async (team) => {
         const squadRes = await fetch(
-          `https://aflapi.afl.com.au/afl/v2/squads?teamId=${team.id}&compSeasonId=${AFL_COMP_SEASON_ID}&pageSize=1000`,
+          aflSquadUrl(team.id),
           { headers, signal: AbortSignal.timeout(10000) }
         );
         const data = await squadRes.json();

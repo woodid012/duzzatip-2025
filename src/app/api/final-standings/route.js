@@ -1,3 +1,4 @@
+import { CURRENT_YEAR } from '@/app/lib/constants';
 import { createApiHandler, getCollectionForYear, parseYearParam, blockWritesForPastYear, withReadCache } from '../../lib/apiUtils';
 
 // GET — Retrieve saved final standings for a year
@@ -28,10 +29,16 @@ export const POST = createApiHandler(async (request, db) => {
   const body = await request.json();
   const { standings, year: bodyYear } = body;
 
-  const year = (bodyYear && bodyYear >= 2020 && bodyYear <= 2100) ? bodyYear : new Date().getFullYear();
+  const year = (bodyYear && bodyYear >= 2020 && bodyYear <= 2100) ? bodyYear : CURRENT_YEAR;
 
-  const blocked = blockWritesForPastYear(year);
-  if (blocked) return blocked;
+  // Final standings are the one thing that legitimately gets written AFTER a
+  // season: they set next season's draft order, and that is often only saved in
+  // the off-season — by which time the season is already "past". So last
+  // season stays writable here; anything older is locked like everything else.
+  if (year !== CURRENT_YEAR - 1) {
+    const blocked = blockWritesForPastYear(year);
+    if (blocked) return blocked;
+  }
 
   if (!standings || !Array.isArray(standings) || standings.length === 0) {
     return Response.json({ error: 'standings array is required' }, { status: 400 });

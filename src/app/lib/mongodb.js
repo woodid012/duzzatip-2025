@@ -1,5 +1,6 @@
 // src/app/lib/mongodb.js
 import { MongoClient, ServerApiVersion } from 'mongodb';
+import { CURRENT_YEAR } from './season';
 
 const MONGODB_URI = process.env.MONGODB_URI;
 
@@ -99,7 +100,7 @@ class DatabaseConnection {
 
   async _ensureIndexes(db) {
     try {
-      const currentYear = new Date().getFullYear();
+      const currentYear = CURRENT_YEAR;
       
       // Common indexes for better query performance
       const indexPromises = [
@@ -185,7 +186,7 @@ class DatabaseConnection {
   // past the upsert can no longer leave two docs for one entrant-week.
   async _ensureFinalsIndexes(finalsDb) {
     try {
-      const currentYear = new Date().getFullYear();
+      const currentYear = CURRENT_YEAR;
       await Promise.allSettled([
         finalsDb.collection(`${currentYear}_entries`).createIndex(
           { Entrant: 1, Round: 1 },

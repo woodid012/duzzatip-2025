@@ -40,12 +40,13 @@ const path = require("path");
 const { MongoClient } = require("mongodb");
 const {
   aflMatchesUrl,
+  aflRoundOffset,
   getAFLToken,
   aflTeamNameToSlug,
   findTeamSlug,
 } = require("./src/app/lib/lockoutShared");
 
-const YEAR = 2026;
+const { CURRENT_YEAR: YEAR } = require("./src/app/lib/season");
 const MONGODB_URI = process.env.MONGODB_URI;
 
 // AFL "2026-06-25T09:30:00.000+0000" → file format "2026-06-25 09:30:00Z" (UTC).
@@ -97,13 +98,17 @@ async function refreshFixtures({
   }
 
   // The AFL API may number rounds with a +1 offset (e.g. Opening Round = 1, not
-  // 0). Detect it the same way fixtureCache does: if API round 0 has no matches,
-  // our round N maps to API round N+1.
+  // 0). Detect it the same way fixtureCache does: if OUR file has a round 0 but
+  // API round 0 has no matches, our round N maps to API round N+1. A season with
+  // no Opening Round at all (2027) has no round 0 on either side — no offset,
+  // and no probe.
   let offset = 0;
-  try {
-    const r0 = await fetchAflRound(token, 0);
-    if (r0.length === 0) offset = 1;
-  } catch { offset = 0; }
+  if (rounds.includes(0)) {
+    try {
+      const r0 = await fetchAflRound(token, 0);
+      offset = aflRoundOffset({ localHasRoundZero: true, apiRoundZeroMatchCount: r0.length });
+    } catch { offset = 0; }
+  }
 
   // Build authoritative date map across every round in the file.
   const aflMap = new Map(); // key → { utc, status }

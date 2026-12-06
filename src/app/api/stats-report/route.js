@@ -1,7 +1,8 @@
 /**
  * GET/POST /api/stats-report
  *
- * Returns player position scores based on 2025 season data.
+ * Returns player position scores based on LAST season's data (PREVIOUS_YEAR) —
+ * the pre-season / early-season baseline, before the current season has enough games.
  * Useful for openclaw to understand squad strengths and optimal lineup placement.
  *
  * Auth: ?token=<NOTIFY_SECRET>  or  Authorization: Bearer <NOTIFY_SECRET>
@@ -16,9 +17,10 @@
 
 import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/app/lib/mongodb';
+import { CURRENT_YEAR, PREVIOUS_YEAR } from '@/app/lib/constants';
 
 const MY_USER   = 4;
-const YEAR_2025 = 2025;
+const DATA_YEAR = PREVIOUS_YEAR;
 const MIN_GAMES = 5;
 // Note: timeOnGroundPercentage is not populated in 2025_game_results, so no TOG filter
 
@@ -99,7 +101,7 @@ async function sendTelegram(text) {
   return data.ok === true;
 }
 
-// The 2025 season is frozen: the scan of `${YEAR_2025}_game_results` and the
+// Last season is frozen: the scan of `${DATA_YEAR}_game_results` and the
 // scored player list derived from it never change within a running process
 // (it takes no per-request input), so it's computed once and reused. Squad
 // membership DOES vary per request (keyed by `user`), so it is deliberately
@@ -111,8 +113,8 @@ async function buildPlayerData(db) {
 
   const debug = {};
 
-  // Load 2025 game results — projection to only fetch needed fields (reduces data size)
-  const docs = await db.collection(`${YEAR_2025}_game_results`)
+  // Load last season's game results — projection to only fetch needed fields (reduces data size)
+  const docs = await db.collection(`${DATA_YEAR}_game_results`)
     .find({}, { projection: { player_name: 1, team_name: 1, kicks: 1, handballs: 1, marks: 1, tackles: 1, hitouts: 1, goals: 1, behinds: 1, _id: 0 } })
     .toArray();
   debug.rawDocs = docs.length;
@@ -149,7 +151,7 @@ async function buildPositionData(db, user = MY_USER) {
   const debug = { ...cachedDebug };
 
   // Load squad
-  const squadDocs = await db.collection('2026_squads')
+  const squadDocs = await db.collection(`${CURRENT_YEAR}_squads`)
     .find({ user_id: user, Active: { $ne: 0 } })
     .toArray();
   const squadNames = squadDocs.map(d => d.player_name).filter(Boolean);
@@ -166,8 +168,8 @@ function buildTextReport({ players, squadNames, squadSet }, { posFilter, topN, s
 
   // Header
   messages.push([
-    `🏉 DuzzaTip — 2025 Player Scores by Position`,
-    `📊 ${players.length} players analysed (min ${MIN_GAMES}g, 2025 season)`,
+    `🏉 DuzzaTip — ${DATA_YEAR} Player Scores by Position`,
+    `📊 ${players.length} players analysed (min ${MIN_GAMES}g, ${DATA_YEAR} season)`,
     ``,
     `Positions: FF TF OFF MID TAK RUC`,
     `Reserve A covers: FF/TF/RUC`,
@@ -265,7 +267,7 @@ async function handle(request) {
     const positions = posFilter ? [posFilter] : Object.keys(SCORE_FNS);
     const json = {
       generatedAt:   new Date().toISOString(),
-      dataYear:      YEAR_2025,
+      dataYear:      DATA_YEAR,
       minGames:      MIN_GAMES,
       totalPlayers:  data.players.length,
       squadSize:     data.squadNames.length,

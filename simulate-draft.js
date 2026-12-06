@@ -1,4 +1,9 @@
 /**
+ * LEGACY — a one-off analysis for the 2026 draft. It reads hand-downloaded
+ * 2024/2025 CSV/XLSX files that are not all in the repo, and is NOT
+ * season-aware. For any season use `npm run draft` (draft-assistant.js), which
+ * reads everything it needs from MongoDB and the fixture file.
+ *
  * DuzzaTip 2026 Snake Draft Simulator - Blended 2024+2025 Scoring
  * Draft order: [6, 4, 7, 8, 1, 3, 2, 5]
  *

@@ -6,7 +6,12 @@
 // Indigenous-language team names, we had to fix the same TEAM_ALIASES
 // and team-name preference in two places. Putting it here means one fix.
 
-const AFL_COMP_SEASON_ID = 85; // 2026 Toyota AFL Premiership
+const { CURRENT_YEAR, knownAflCompSeasonId, resolveAflCompSeasonId } = require("./season");
+
+// The AFL API's id for the current season's premiership. Pinned per season in
+// season.js; null for a season that isn't pinned yet, in which case it is
+// discovered from the AFL API the first time getAFLToken() runs.
+const AFL_COMP_SEASON_ID = knownAflCompSeasonId(CURRENT_YEAR);
 
 // ── Team aliases (lockout slug ↔ display name) ──────────────────────────────
 // Indigenous-language names included so the AFL roster API matches even when
@@ -119,6 +124,10 @@ const AFL_TOKEN_REQUEST = {
 };
 
 async function getAFLToken(timeoutMs = 8000) {
+  // Every AFL API caller fetches a token before building a URL, so this is the
+  // one choke point where an un-pinned season's compSeasonId can be discovered
+  // (a no-op, with no extra request, for any season pinned in season.js).
+  await resolveAflCompSeasonId(CURRENT_YEAR, { timeoutMs });
   const res = await fetch(AFL_TOKEN_URL, { ...AFL_TOKEN_REQUEST, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`AFL token HTTP ${res.status}`);
   const data = await res.json();
@@ -126,8 +135,34 @@ async function getAFLToken(timeoutMs = 8000) {
 }
 
 // /afl/v2/matches for one API round of the current comp season.
+function aflCompSeasonId() {
+  const id = knownAflCompSeasonId(CURRENT_YEAR);
+  if (id === null) {
+    throw new Error(`AFL compSeasonId for ${CURRENT_YEAR} not resolved yet — call getAFLToken() first, or pin it in src/app/lib/season.js`);
+  }
+  return id;
+}
+
 function aflMatchesUrl(roundNumber, pageSize = 20) {
-  return `https://aflapi.afl.com.au/afl/v2/matches?competitionId=1&compSeasonId=${AFL_COMP_SEASON_ID}&roundNumber=${roundNumber}&pageSize=${pageSize}`;
+  return `https://aflapi.afl.com.au/afl/v2/matches?competitionId=1&compSeasonId=${aflCompSeasonId()}&roundNumber=${roundNumber}&pageSize=${pageSize}`;
+}
+
+// /afl/v2/squads for one club in the current comp season.
+function aflSquadUrl(teamId) {
+  return `https://aflapi.afl.com.au/afl/v2/squads?teamId=${teamId}&compSeasonId=${aflCompSeasonId()}&pageSize=1000`;
+}
+
+// The AFL API numbers a season's rounds the same way our fixture file does, as
+// long as both agree on whether there is an Opening Round. The only mismatch
+// ever seen is the API having NO round 0 while our file does (its Opening Round
+// is then API round 1, so every local round N is API round N+1).
+//
+// A season with no Opening Round at all (2027) also has no API round 0 — that
+// is NOT an offset. So the probe result only means anything when the local
+// fixtures actually contain a round 0.
+function aflRoundOffset({ localHasRoundZero, apiRoundZeroMatchCount }) {
+  if (!localHasRoundZero) return 0;
+  return apiRoundZeroMatchCount === 0 ? 1 : 0;
 }
 
 // Fetch named-22 + emergencies per team for a given round, via the official
@@ -359,6 +394,9 @@ module.exports = {
   AFL_TOKEN_REQUEST,
   getAFLToken,
   aflMatchesUrl,
+  aflSquadUrl,
+  aflCompSeasonId,
+  aflRoundOffset,
   fetchAFLTeamSelections,
   fetchSquiggleTips,
   fetchSportsbetOdds,

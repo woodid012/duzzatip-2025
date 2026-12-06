@@ -1,5 +1,5 @@
 /**
- * DuzzaTip 2026 — Update Injuries API Route
+ * DuzzaTip — Update Injuries API Route
  * GET /api/update-injuries?token=...
  *
  * Scrapes afl.com.au/matches/injury-list, parses player injuries,
@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 import { connectToDatabase } from "@/app/lib/mongodb";
+import { CURRENT_YEAR as YEAR } from "@/app/lib/constants";
 
-const YEAR = 2026;
 const INJURY_URL = "https://www.afl.com.au/matches/injury-list";
 
 // ── Auth ──────────────────────────────────────────────────────────────────────

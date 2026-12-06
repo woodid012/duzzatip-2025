@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useFinalsAuth } from './context';
+import { CURRENT_YEAR } from '@/app/lib/constants';
 import useFinalsResults from './lib/useFinalsResults';
 import AuthForms from './components/AuthForms';
 import InstallApp from './components/InstallApp';
@@ -32,7 +33,7 @@ export default function FinalsHomePage() {
         <div className="text-4xl mb-3">🏆</div>
         <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-slate-900">Duzza Finals</h1>
         <p className="mt-2 text-sm sm:text-base text-slate-500 max-w-xl mx-auto">
-          A free-to-enter AFL fantasy comp over the 2026 finals series. Pick a new team every
+          A free-to-enter AFL fantasy comp over the {CURRENT_YEAR} finals series. Pick a new team every
           week from the squads still alive, tip every game, and rack up the highest 4-week total
           to top the open ladder.
         </p>

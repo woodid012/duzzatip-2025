@@ -16,10 +16,19 @@ on:
     - cron: '00 8 * * 1'    # 6:00 PM Monday in Melbourne (8:00 UTC)
     - cron: '30 13 * * 1'   # 11:00 PM Monday in Melbourne (13:00 UTC)
   workflow_dispatch:  # Allow manual trigger for testing
+    inputs:
+      year:
+        description: 'Season to fetch (blank = current season). Use next year to seed its fixture file early.'
+        required: false
+        default: ''
 
 jobs:
   update-fixtures:
     runs-on: ubuntu-latest
+    env:
+      # Blank on scheduled runs, so the scripts use the current season from
+      # src/app/lib/season.js. Nothing here needs editing for a new season.
+      SEASON_YEAR: ${{ github.event.inputs.year }}
     steps:
       - uses: actions/checkout@v4
         with:

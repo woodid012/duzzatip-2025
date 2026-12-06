@@ -5,11 +5,15 @@ import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import { useUserContext } from '../layout';
 import { USER_NAMES } from '@/app/lib/constants';
 import { ROUNDS_PER_DRAFT, USERS_PER_DRAFT, TOTAL_PICKS } from '@/app/lib/draft_constants';
-import { INJURIES, INJURY_CONFIG } from '@/app/lib/injuries_2026';
+import { useAppContext } from '@/app/context/AppContext';
+import { INJURIES as STATIC_INJURIES, INJURY_CONFIG, injuriesByPlayerName } from '@/app/lib/injuriesStatic';
 
-function InjuryBadge({ playerName }) {
-  const inj = INJURIES[playerName];
-  const cfg = inj ? INJURY_CONFIG[inj.status] : INJURY_CONFIG.HEALTHY;
+// A status the config doesn't know (the scraper can grow new ones) still gets a badge.
+const injuryCfg = (inj) => INJURY_CONFIG[inj?.status] || INJURY_CONFIG.WEEKS;
+
+function InjuryBadge({ playerName, injuries }) {
+  const inj = injuries[playerName];
+  const cfg = inj ? injuryCfg(inj) : INJURY_CONFIG.HEALTHY;
   const label = inj ? `${cfg.label}: ${inj.detail}` : 'Fit';
   return (
     <span
@@ -47,6 +51,13 @@ const USER_HEADER_COLORS = {
 
 export default function DraftPage() {
   const { selectedUserId, isAdminAuthenticated } = useUserContext();
+  // Injuries: the live scraped list (this season's, from MongoDB) when there is
+  // one, else the static fallback — which is itself empty outside its season.
+  const { injuries: liveInjuries } = useAppContext();
+  const INJURIES = useMemo(() => {
+    const live = injuriesByPlayerName(liveInjuries);
+    return Object.keys(live).length > 0 ? live : STATIC_INJURIES;
+  }, [liveInjuries]);
 
   const [draftState, setDraftState] = useState(null);
   const [players, setPlayers] = useState({});
@@ -361,7 +372,7 @@ export default function DraftPage() {
               <option value="">Select a player...</option>
               {filteredPlayers.map(p => {
                 const inj = INJURIES[p.name];
-                const injLabel = inj ? ` ⚠ ${INJURY_CONFIG[inj.status].label}` : ' ✓';
+                const injLabel = inj ? ` ⚠ ${injuryCfg(inj).label}` : ' ✓';
                 return (
                   <option key={p.id || `${p.name}-${p.teamName}`} value={`${p.name}||${p.teamName}`}>
                     {p.name} ({p.teamName}){injLabel}
@@ -373,7 +384,7 @@ export default function DraftPage() {
             {/* Injury warning for selected player */}
             {selectedPlayer && (
               <div className="flex items-center gap-2">
-                <InjuryBadge playerName={selectedPlayer.name} />
+                <InjuryBadge playerName={selectedPlayer.name} injuries={INJURIES} />
                 {INJURIES[selectedPlayer.name] && (
                   <span className="text-xs text-slate-600">{INJURIES[selectedPlayer.name].detail}</span>
                 )}
@@ -488,7 +499,7 @@ export default function DraftPage() {
                   .sort((a, b) => a.name.localeCompare(b.name))
                   .map(p => {
                     const inj = INJURIES[p.name];
-                    const injLabel = inj ? ` ⚠ ${INJURY_CONFIG[inj.status].label}` : ' ✓';
+                    const injLabel = inj ? ` ⚠ ${injuryCfg(inj).label}` : ' ✓';
                     return (
                       <option key={p.id || p.name} value={p.name}>
                         {p.name} {!editTeamName ? `(${p.teamName})` : ''}{injLabel}
@@ -581,7 +592,7 @@ export default function DraftPage() {
                           </div>
                           <div className="text-slate-500 text-xs truncate">{pick.teamName}</div>
                           <div className="mt-0.5">
-                            <InjuryBadge playerName={pick.playerName} />
+                            <InjuryBadge playerName={pick.playerName} injuries={INJURIES} />
                           </div>
                         </div>
                       ) : isNext ? (
@@ -621,7 +632,7 @@ export default function DraftPage() {
                 <span className="font-mono w-8 text-right shrink-0">#{pick.pickNumber}</span>
                 <span className="font-medium min-w-0 truncate">{pick.playerName}</span>
                 <span className="text-slate-500 shrink-0">({pick.teamName})</span>
-                <InjuryBadge playerName={pick.playerName} />
+                <InjuryBadge playerName={pick.playerName} injuries={INJURIES} />
                 <span className="text-slate-400 ml-auto shrink-0">{USER_NAMES[pick.userId]}</span>
               </div>
             ))}

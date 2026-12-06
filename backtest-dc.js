@@ -1,10 +1,15 @@
-// Backtest dead-cert thresholds against 2024 + 2025 results.
+// Backtest dead-cert thresholds against the two seasons before the current one
+// (or any seasons: node backtest-dc.js --years=2025,2026).
 // Uses Squiggle aggregate confidence (the script's primary source, mirrors lockout-notify.js).
 require("dotenv").config({ path: ".env.local" });
 const { MongoClient } = require("mongodb");
 const axios = require("axios");
 
-const YEARS = [2024, 2025];
+const { CURRENT_YEAR } = require("./src/app/lib/season");
+const yearsArg = process.argv.find(a => a.startsWith("--years="));
+const YEARS = yearsArg
+  ? yearsArg.split("=")[1].split(",").map(Number).filter(Number.isInteger)
+  : [CURRENT_YEAR - 2, CURRENT_YEAR - 1];
 const WIN_PTS = 6, LOSS_PTS = -12;
 
 // Squiggle's 18 team names → our fixture-file team names. See route.js for the

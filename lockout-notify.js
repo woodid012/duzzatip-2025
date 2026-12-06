@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * DuzzaTip 2026 — Lockout Notification & Weekly Assistant 🦆⚡
+ * DuzzaTip — Lockout Notification & Weekly Assistant 🦆⚡
  *
  * Dual-mode: headless automation (Telegram alerts) OR interactive CLI.
  *
@@ -17,7 +17,7 @@
  *   node lockout-notify.js --finals           — force Duzza Finals side-comp mode (rounds 26-29,
  *                                               user 4 only — see "Duzza Finals" section below)
  *
- * Duzza Finals: once the season round (auto-detected from public/afl-2026.json)
+ * Duzza Finals: once the season round (auto-detected from public/afl-<YEAR>.json)
  * has finished, this script AUTO-detects the Duzza Finals side comp (rounds
  * 26-29) from whatever's already synced into MongoDB's `${YEAR}_fixtures` and
  * auto-picks + saves a team and default tips for user 4 ONLY (DEFAULT_USER —
@@ -55,7 +55,8 @@ const INJURY_DISPLAY = {
 // sends the summary to you, not to them.
 const DEFAULT_USER = 4;
 let MY_USER = DEFAULT_USER;
-const YEAR     = 2026;
+// Season comes from src/app/lib/season.js (override: node lockout-notify.js --year=2027).
+const { CURRENT_YEAR: YEAR, PREVIOUS_YEAR: PREV_YEAR } = require("./src/app/lib/season");
 const NOTIFY_WINDOW_HOURS = 24;
 const TELEGRAM_CHAT_ID = "8600335192";
 const STATE_FILE = pathMod.join(__dirname, ".notified-rounds.json");
@@ -305,30 +306,32 @@ async function loadPlayerStats(db, names) {
     for (const [name, games] of Object.entries(byPlayer)) {
       // Keep the per-game array (not just the count) so the bench option-value
       // model can compute E[max(bench−starter,0)] over real game distributions.
-      if (games.length >= 2) stats[name] = { source: `2026(${games.length}g)`, games, avg: calcAvgStats(games) };
+      if (games.length >= 2) stats[name] = { source: `${YEAR}(${games.length}g)`, games, avg: calcAvgStats(games) };
     }
   } catch (_) {}
 
-  const needCsv = names.filter(n => !stats[n] || stats[n].games.length < 5);
-  if (needCsv.length > 0 && fs.existsSync("./afl-stats-1771399552485.csv")) {
-    const Papa = require("papaparse");
-    const raw = fs.readFileSync("./afl-stats-1771399552485.csv", "utf8");
-    const parsed = Papa.parse(raw.split("\n").slice(3).join("\n"), { header: true, skipEmptyLines: true });
-    const byPlayer = {};
-    for (const row of parsed.data) {
-      const name = row.player?.trim();
-      if (!name || !needCsv.includes(name)) continue;
-      const tog = parseFloat(row.tog) || 0;
-      if (parseInt(row.round) < 1 || tog < 50) continue;
-      if (!byPlayer[name]) byPlayer[name] = [];
-      byPlayer[name].push({
-        kicks: +row.kicks||0, handballs: +row.handballs||0, marks: +row.marks||0,
-        tackles: +row.tackles||0, hitouts: +row.hitouts||0, goals: +row.goals||0, behinds: +row.behinds||0,
-      });
-    }
-    for (const [name, games] of Object.entries(byPlayer)) {
-      if (games.length >= 3) stats[name] = { source: `2025CSV(${games.length}g)`, games, avg: calcAvgStats(games) };
-    }
+  // Thin or missing current-season data (pre-season, new recruits, early
+  // rounds): fall back to LAST season's games from MongoDB. Same filters as
+  // above — no pre-season round, no sub-affected (low TOG) appearances.
+  const needPrev = names.filter(n => !stats[n] || stats[n].games.length < 5);
+  if (needPrev.length > 0) {
+    try {
+      const docs = await db.collection(`${PREV_YEAR}_game_results`).find({
+        player_name: { $in: needPrev },
+        round: { $gte: 1 },
+      }).toArray();
+      const byPlayer = {};
+      for (const d of docs) {
+        const tog = Number(d.timeOnGroundPercentage);
+        if (Number.isFinite(tog) && tog > 0 && tog < 50) continue;
+        if (!byPlayer[d.player_name]) byPlayer[d.player_name] = [];
+        if (byPlayer[d.player_name].some(g => g.round === d.round)) continue; // deduplicate
+        byPlayer[d.player_name].push(d);
+      }
+      for (const [name, games] of Object.entries(byPlayer)) {
+        if (games.length >= 3) stats[name] = { source: `${PREV_YEAR}(${games.length}g)`, games, avg: calcAvgStats(games) };
+      }
+    } catch (_) {}
   }
   return stats;
 }
@@ -1394,7 +1397,7 @@ async function main() {
     }
   } catch (_) {
     try {
-      const staticInj = require("./injuries-2026");
+      const staticInj = require("./src/app/lib/injuriesStatic");
       INJURIES = staticInj.INJURIES || {};
       console.log(`   Injuries: ${Object.keys(INJURIES).length} players (static file fallback)`);
     } catch (_2) {

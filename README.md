@@ -37,24 +37,31 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 ## Seasonal Maintenance
 
-Run these **before each season** and **after every mid-season draft** (the AFL
-adds new players to club squads at both points). The AFL API is the source of
-truth — it's where `2026_game_results` stats come from — so the selectable
-player list must match it.
+The season is decided in one place — `src/app/lib/season.js` — and the app rolls
+into a new year by itself at midnight on 1 January (Melbourne time). The handful
+of human steps (save the draft order, load the player list, run the draft) are
+in **[SEASON_ROLLOVER.md](SEASON_ROLLOVER.md)**.
+
+```bash
+npm run season:check                  # what's ready / what's left, with the fix for each item
+npm run season:check -- --year=2027   # rehearse next season before New Year
+npm run season:fixtures               # download the season's fixtures + correct kickoff times
+npm run season:players                # AFL API -> <year>_players, sync <year>_squads
+npm run season:players:dry            # preview that diff, write nothing
+```
+
+Every root script takes `--year=YYYY` to target a season other than the current
+one.
 
 ### Refresh the player list
 
-```bash
-node update-player-list.js            # apply: AFL API -> 2026_players + sync 2026_squads
-node update-player-list.js --dry-run  # preview the diff, write nothing
-```
-
-This pulls every men's squad from the official AFL API, replaces the
-`2026_players` collection, and backfills `team` + `provider_id` on active
-`2026_squads` rows. It prints a diff of added / team-changed / removed players
-so you can sanity-check the mid-season intake before anyone drafts. (The
-`/api/update-players` route does the same thing server-side if you'd rather hit
-the deployed app.)
+Run `npm run season:players` **before each season** and **after every mid-season
+draft** (the AFL adds new players to club squads at both points). The AFL API is
+the source of truth — it's where `<year>_game_results` stats come from — so the
+selectable player list must match it. It pulls every men's squad, replaces the
+`<year>_players` collection, backfills `team` + `provider_id` on active
+`<year>_squads` rows, and prints a diff of added / team-changed / removed
+players. (The `/api/update-players` route does the same thing server-side.)
 
 ## Dead Cert Threshold — 2025 Backtest
 

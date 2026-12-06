@@ -1,8 +1,8 @@
 export default function manifest() {
   return {
-    name: 'DuzzaTip 2026',
+    name: 'DuzzaTip',
     short_name: 'DuzzaTip',
-    description: 'DuzzaTip 2026 — AFL Fantasy Tipping',
+    description: 'DuzzaTip — AFL Fantasy Tipping',
     // Route installs through the root so the server can pick the right home
     // (finals interface during the finals window, results otherwise).
     start_url: '/',

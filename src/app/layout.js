@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata = {
   title: "Duzzatip",
-  description: "DuzzaTip 2026 — AFL Fantasy Tipping",
+  description: "DuzzaTip — AFL Fantasy Tipping",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,

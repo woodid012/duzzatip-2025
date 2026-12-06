@@ -1,5 +1,5 @@
 /**
- * DuzzaTip 2026 — Lockout Notify API Route
+ * DuzzaTip — Lockout Notify API Route
  * POST /api/lockout-notify
  *
  * Called by openclaw (on Hostinger) when AFL team selections are detected.
@@ -35,8 +35,8 @@ import {
   fetchSportsbetOdds,
   buildTipSuggestions,
 } from "@/app/lib/lockoutShared";
-import { INJURIES } from "@/app/lib/injuries_2026";
-import { USER_NAMES, TEAM_LOGOS, MAIN_SEASON_FINAL_ROUND } from "@/app/lib/constants";
+import { INJURIES } from "@/app/lib/injuriesStatic";
+import { USER_NAMES, TEAM_LOGOS, MAIN_SEASON_FINAL_ROUND, CURRENT_YEAR, PREVIOUS_YEAR } from "@/app/lib/constants";
 import { optimiseLineup, scoreGame, DNP_RISK_BASE, DNP_RISK_FLAGGED } from "@/app/lib/lineupOptimiser";
 import { getAflFixtures } from "@/app/lib/fixtureCache";
 import { canSetDeadCert } from "@/app/lib/rollingLockout";
@@ -61,7 +61,8 @@ import path from "path";
 
 // Whose team the routine runs for when ?user= is not given.
 const DEFAULT_USER = 4;
-const YEAR    = 2026;
+const YEAR      = CURRENT_YEAR;
+const PREV_YEAR = PREVIOUS_YEAR; // last season: the fallback/blend baseline
 const NOTIFY_WINDOW_HOURS = 24;
 const FINAL_WINDOW_MINS   = 45;
 const TELEGRAM_CHAT_ID    = "8600335192";
@@ -261,20 +262,20 @@ async function loadPlayerStats(db, names) {
     }
   } catch (_) {}
 
-  // 2. Fall back to 2025 data for players with no current-year stats (pre-season or new players)
-  const need2025 = names.filter(n => !stats[n]);
-  if (need2025.length > 0) {
+  // 2. Fall back to last season's data for players with no current-year stats (pre-season or new players)
+  const needPrev = names.filter(n => !stats[n]);
+  if (needPrev.length > 0) {
     try {
-      const docs2025 = await db.collection("2025_game_results")
-        .find({ player_name: { $in: need2025 } }, { projection: { player_name: 1, kicks: 1, handballs: 1, marks: 1, tackles: 1, hitouts: 1, goals: 1, behinds: 1, _id: 0 } })
+      const docsPrev = await db.collection(`${PREV_YEAR}_game_results`)
+        .find({ player_name: { $in: needPrev } }, { projection: { player_name: 1, kicks: 1, handballs: 1, marks: 1, tackles: 1, hitouts: 1, goals: 1, behinds: 1, _id: 0 } })
         .toArray();
       const byPlayer = {};
-      for (const d of docs2025) {
+      for (const d of docsPrev) {
         if (!byPlayer[d.player_name]) byPlayer[d.player_name] = [];
         byPlayer[d.player_name].push(d);
       }
       for (const [name, games] of Object.entries(byPlayer)) {
-        if (games.length >= 3) stats[name] = { source: `2025(${games.length}g)`, avg: calcAvgStats(games), games };
+        if (games.length >= 3) stats[name] = { source: `${PREV_YEAR}(${games.length}g)`, avg: calcAvgStats(games), games };
       }
     } catch (_) {}
   }
@@ -282,7 +283,7 @@ async function loadPlayerStats(db, names) {
   return stats;
 }
 
-// ── 2025 position scores via stats-report ─────────────────────────────────────
+// ── Last-season position scores via stats-report ─────────────────────────────────────
 // Maps stats-report short keys → lockout-notify full position names
 const SHORT_TO_FULL = {
   FF:  "Full Forward",
@@ -293,14 +294,14 @@ const SHORT_TO_FULL = {
   RUC: "Ruck",
 };
 
-// Fetches squad 2025 position scores from the stats-report endpoint.
+// Fetches the squad's last-season (PREV_YEAR) position scores from the stats-report endpoint.
 // Returns a map keyed by lowercase player name → { scores: {<full pos>: pts}, games }.
-async function fetchSquad2025Scores(user) {
+async function fetchSquadPrevSeasonScores(user) {
   const secret = process.env.NOTIFY_SECRET;
   if (!secret) return {};
   try {
     // stats-report scopes its squadPlayers list to one user's squad, so pass
-    // ours through — otherwise a run for another team gets no 2025 blend.
+    // ours through — otherwise a run for another team gets no last-season blend.
     const url = `https://duzzatip.vercel.app/api/stats-report?token=${encodeURIComponent(secret)}`
       + (user != null ? `&user=${user}` : "");
     const res = await fetch(url, {
@@ -951,7 +952,7 @@ async function handler(request) {
   }
 
   // ── Duzza Finals short-circuit ──
-  // Everything below this point (squad load, byes, AFL selections, 2025
+  // Everything below this point (squad load, byes, AFL selections, last-season
   // blend, season save/message) is season-only and untouched by this
   // feature. Finals gets its own self-contained flow — see
   // runDuzzaFinalsFlow() — so the season path can't be affected by it.
@@ -980,31 +981,32 @@ async function handler(request) {
     };
   });
 
-  // ── Blend 2025 position scores when pre-season or data missing ──
-  // Fetch 2025 scores if preteams=1 OR any squad player has no 2026 stats yet
-  const need2025 = preteams || squad.some(p => Object.keys(p.scores).length === 0);
-  if (need2025) {
-    const scores2025ByName = await fetchSquad2025Scores(user);
-    const BLEND_MAX = 10; // after 10 2026 games, fully trust 2026 data
+  // ── Blend last season's position scores when pre-season or data missing ──
+  // Fetch them if preteams=1 OR any squad player has no current-season stats yet
+  const needPrev = preteams || squad.some(p => Object.keys(p.scores).length === 0);
+  if (needPrev) {
+    const prevScoresByName = await fetchSquadPrevSeasonScores(user);
+    const BLEND_MAX = 10; // after 10 games this season, fully trust this season's data
     for (const p of squad) {
-      const entry25 = scores2025ByName[(p.name || "").toLowerCase().trim()];
-      if (!entry25) continue;
-      // How many 2026 games does this player have? (parsed from statsSource "2026(5g)")
-      const games2026 = (() => {
-        const m = (statsMap[p.name]?.source || "").match(/2026\((\d+)g\)/);
-        return m ? parseInt(m[1]) : 0;
+      const entryPrev = prevScoresByName[(p.name || "").toLowerCase().trim()];
+      if (!entryPrev) continue;
+      // How many games this season does this player have? Only a current-season
+      // source ("<YEAR>(5g)") counts — a "<PREV_YEAR>(..)" fallback source is 0.
+      const gamesNow = (() => {
+        const m = (statsMap[p.name]?.source || "").match(/^(\d{4})\((\d+)g\)/);
+        return m && Number(m[1]) === YEAR ? parseInt(m[2]) : 0;
       })();
-      const w = Math.min(games2026, BLEND_MAX) / BLEND_MAX; // 0 = pure 2025, 1 = pure 2026
+      const w = Math.min(gamesNow, BLEND_MAX) / BLEND_MAX; // 0 = pure last season, 1 = pure this season
       const blended = {};
       for (const pos of MAIN_POSITIONS) {
-        const s26 = p.scores[pos] ?? 0;
-        const s25 = entry25.scores[pos] ?? 0;
-        blended[pos] = Math.round((w * s26 + (1 - w) * s25) * 10) / 10;
+        const sNow  = p.scores[pos] ?? 0;
+        const sPrev = entryPrev.scores[pos] ?? 0;
+        blended[pos] = Math.round((w * sNow + (1 - w) * sPrev) * 10) / 10;
       }
       p.scores = blended;
-      p.statsSource = w === 0 ? `2025(${entry25.games}g)`
+      p.statsSource = w === 0 ? `${PREV_YEAR}(${entryPrev.games}g)`
         : w >= 1             ? p.statsSource
-        :                      `blend(${games2026}+${entry25.games}g)`;
+        :                      `blend(${gamesNow}+${entryPrev.games}g)`;
       const best = Object.entries(blended).sort((a, b) => b[1] - a[1])[0];
       p.bestPos   = best?.[0] || null;
       p.bestScore = best?.[1] || 0;

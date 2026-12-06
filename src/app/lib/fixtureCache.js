@@ -9,7 +9,8 @@ import { connectToDatabase } from '@/app/lib/mongodb';
 import { refreshGameResultsForRound, refreshStaleConcludedStats } from '@/app/lib/refreshGameResults';
 import path from 'path';
 import fs from 'fs/promises';
-import { getAFLToken, aflMatchesUrl } from '@/app/lib/lockoutShared';
+import { getAFLToken, aflMatchesUrl, aflRoundOffset } from '@/app/lib/lockoutShared';
+import { hasOpeningRound } from '@/app/lib/season';
 
 // Per-year cache
 const fixtureCache = new Map();
@@ -239,7 +240,7 @@ async function refreshFixtureDates(fixtures, year, collection) {
     const token = await getAflToken();
     let roundOffset;
     try {
-      roundOffset = await getRoundOffset(token);
+      roundOffset = await getRoundOffset(token, hasOpeningRound(fixtures));
     } catch {
       roundOffset = 1;
     }
@@ -368,11 +369,16 @@ async function getAflToken() {
 // successful probe — never the failure default — so a cold-start hiccup can't
 // pin a wrong offset for the TTL and blank everyone's scores. Throws on probe
 // failure so the caller can fall back to offset=1 WITHOUT caching it.
-async function getRoundOffset(token) {
+//
+// `localHasRoundZero` — whether OUR fixtures have an Opening Round. A season
+// without one (2027) has no API round 0 either, and that emptiness is not an
+// offset: local round N is API round N. No probe is made (or needed) then.
+async function getRoundOffset(token, localHasRoundZero) {
+  if (!localHasRoundZero) return 0;
   const now = Date.now();
   if (cachedOffset !== null && (now - cachedOffsetAt) < AFL_AUTH_TTL) return cachedOffset;
   const { matchCount } = await fetchAflApiScoresForRound(0, token); // may throw
-  const offset = matchCount === 0 ? 1 : 0;
+  const offset = aflRoundOffset({ localHasRoundZero, apiRoundZeroMatchCount: matchCount });
   cachedOffset = offset;
   cachedOffsetAt = now;
   return offset;
@@ -472,7 +478,7 @@ async function overlayAflScores(fixtures, year, roundsToFetch = null) {
   // transient probe failure.
   let roundOffset;
   try {
-    roundOffset = await getRoundOffset(token);
+    roundOffset = await getRoundOffset(token, hasOpeningRound(fixtures));
   } catch {
     roundOffset = 1;
   }
@@ -758,6 +764,14 @@ export async function isRoundComplete(round, year = CURRENT_YEAR) {
     return shared;
   }
 
+  // The AFL API calls below are for the CURRENT comp season only. Asking them
+  // about a past season's round would answer with this season's same-numbered
+  // round (not played yet → "incomplete"), so a finished season is judged purely
+  // on its own stored scores.
+  if (year !== CURRENT_YEAR) {
+    return roundCompleteFromFixtureData(round, year, cacheKey, now);
+  }
+
   // Circuit breaker open — the AFL API is known-down for the cooldown window.
   // Skip straight to the fixture-data fallback instead of paying another
   // timeout on a host we already know is unreachable.
@@ -770,8 +784,9 @@ export async function isRoundComplete(round, year = CURRENT_YEAR) {
 
     // Reuse the shared offset cache instead of re-probing round 0 every call.
     let offset = 0;
+    const localHasRoundZero = hasOpeningRound(await getAflFixtures(year));
     try {
-      offset = await getRoundOffset(token);
+      offset = await getRoundOffset(token, localHasRoundZero);
     } catch {
       offset = 1;
     }
