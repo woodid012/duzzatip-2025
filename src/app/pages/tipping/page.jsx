@@ -5,6 +5,7 @@ import { useAppContext } from '@/app/context/AppContext';
 import { useUserContext } from '../layout';
 import useTipping from '@/app/hooks/useTipping';
 import useIsMobile from '@/app/hooks/useIsMobile';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
 import { USER_NAMES, TEAM_LOGOS, CURRENT_YEAR } from '@/app/lib/constants';
 import { useToast } from '@/app/components/Toast';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
@@ -307,6 +308,7 @@ function MobileTippingView({
   handleFormSubmit
 }) {
   const teamId = currentTeamBeingEdited;
+  const roundNumbers = useRoundOptions();
   const logo = teamId ? TEAM_LOGOS[teamId] : null;
   const fixtures = roundFixtures || [];
   const tippedCount = fixtures.filter((f) => tips[f.MatchNumber]?.team && !tips[f.MatchNumber]?.isDefault).length;
@@ -347,7 +349,7 @@ function MobileTippingView({
             onChange={(e) => handleRoundChange(Number(e.target.value))}
             className="dz-select py-1.5 text-sm"
           >
-            {[...Array(25)].map((_, i) => (
+            {roundNumbers.map((i) => (
               <option key={i} value={i}>{formatRoundName(i)}</option>
             ))}
           </select>
@@ -614,6 +616,7 @@ function DesktopTippingView({
   handleDeadCertToggle,
   handleFormSubmit
 }) {
+  const roundNumbers = useRoundOptions();
   return (
     <div className="container mx-auto px-4 py-8">
       <ScoreboardHeader
@@ -646,7 +649,7 @@ function DesktopTippingView({
             onChange={(e) => handleRoundChange(Number(e.target.value))}
             className="dz-select-dark"
           >
-            {[...Array(25)].map((_, i) => (
+            {roundNumbers.map((i) => (
               <option key={i} value={i}>
                 {formatRoundName(i)}
               </option>

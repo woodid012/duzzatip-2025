@@ -9,6 +9,8 @@ import { RefreshCw } from 'lucide-react';
 import { useAppContext } from '@/app/context/AppContext';
 import { isDuzzaFinalsWindow } from '@/app/lib/duzzaFinalsWindow';
 import useSimplifiedResults from '@/app/hooks/useSimplifiedResults';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
+import { firstRoundNumber } from '@/app/lib/roundOptions';
 import { USER_NAMES, MAIN_SEASON_FINAL_ROUND } from '@/app/lib/constants';
 import { getFixturesForRound } from '@/app/lib/fixture_constants';
 import { calculateFinalsFixtures, isFinalRound, getFinalsRoundName } from '@/app/lib/finals_utils';
@@ -40,6 +42,7 @@ export default function ResultsPage() {
 
   // Get data from our app context
   const { currentRound, roundInfo, fixtures, selectedYear } = useAppContext();
+  const roundNumbers = useRoundOptions();
 
   // Get the selected user + auth state from context
   const { selectedUserId, authedUserId, isAdminAuthenticated } = useUserContext();
@@ -56,7 +59,7 @@ export default function ResultsPage() {
         Number(f.RoundNumber) <= MAIN_SEASON_FINAL_ROUND &&
         new Date(f.DateUtc).getTime() <= now
     );
-    if (started.length === 0) return 0;
+    if (started.length === 0) return firstRoundNumber(fixtures);
     return Math.max(...started.map((f) => Number(f.RoundNumber)));
   }, [fixtures, currentRound]);
   
@@ -84,6 +87,12 @@ export default function ResultsPage() {
     if (!fixtures || fixtures.length === 0) return;
     if (displayedRound !== publicRound) changeRound(publicRound);
   }, [isLoggedIn, fixtures, publicRound, displayedRound, changeRound]);
+
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one).
+  useEffect(() => {
+    if (displayedRound === 0 && roundNumbers[0] > 0) changeRound(roundNumbers[0]);
+  }, [displayedRound, roundNumbers, changeRound]);
 
   // State for ordered fixtures (prioritizing selected user)
   const [orderedFixtures, setOrderedFixtures] = useState([]);
@@ -369,7 +378,7 @@ export default function ResultsPage() {
                   onChange={handleRoundChange}
                   className="cursor-pointer rounded-[11px] border border-white/[0.16] bg-white/[0.07] px-[13px] py-[9px] text-sm font-semibold text-slate-200"
                 >
-                  {[...Array(25)].map((_, i) => (
+                  {roundNumbers.map((i) => (
                     <option key={i} value={i} className="text-slate-900">
                       {displayRoundName(i)}
                     </option>

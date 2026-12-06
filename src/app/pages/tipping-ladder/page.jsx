@@ -4,12 +4,14 @@
 
 import { useState, useEffect } from 'react';
 import { useAppContext } from '@/app/context/AppContext';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
 import { USER_NAMES, CURRENT_YEAR } from '@/app/lib/constants';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import useIsMobile from '@/app/hooks/useIsMobile';
 
 export default function TippingLadderPage() {
   const { currentRound, selectedYear } = useAppContext();
+  const roundNumbers = useRoundOptions();
   const [selectedRound, setSelectedRound] = useState(null);
   const [userChangedRound, setUserChangedRound] = useState(false);
   const [ladderData, setLadderData] = useState([]);
@@ -31,6 +33,12 @@ export default function TippingLadderPage() {
       setSelectedRound(currentRound);
     }
   }, [currentRound]);
+
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one).
+  useEffect(() => {
+    if (selectedRound === 0 && roundNumbers[0] > 0) setSelectedRound(roundNumbers[0]);
+  }, [selectedRound, roundNumbers]);
 
   // Load tipping ladder data when round or year changes
   useEffect(() => {
@@ -181,11 +189,11 @@ export default function TippingLadderPage() {
       >
         <select
           id="round-select"
-          value={selectedRound || 0}
+          value={selectedRound ?? roundNumbers[0]}
           onChange={handleRoundChange}
           className="dz-select-dark"
         >
-          {[...Array(25)].map((_, i) => (
+          {roundNumbers.map((i) => (
             <option key={i} value={i}>
               {formatRoundName(i)}
             </option>

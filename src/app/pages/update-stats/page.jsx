@@ -4,10 +4,12 @@ import React, { useState, useEffect } from 'react';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import { useUserContext } from '../layout';
 import { useAppContext } from '@/app/context/AppContext';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
 
 function UpdateStatsPage() {
   const { selectedUserId } = useUserContext();
   const { currentRound, selectedYear } = useAppContext();
+  const roundNumbers = useRoundOptions();
   const [round, setRound] = useState(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -20,6 +22,11 @@ function UpdateStatsPage() {
       setRound(currentRound);
     }
   }, [currentRound]);
+
+  // A season with no Opening Round has no round 0 to sit on.
+  useEffect(() => {
+    if (round === 0 && roundNumbers[0] > 0) setRound(roundNumbers[0]);
+  }, [round, roundNumbers]);
 
   // Auto-refresh stats on page visit (10-min cooldown via ifStale)
   const [autoRefreshDone, setAutoRefreshDone] = useState(false);
@@ -99,7 +106,7 @@ function UpdateStatsPage() {
               className="dz-select w-32"
               disabled={loading}
             >
-              {[...Array(25)].map((_, i) => (
+              {roundNumbers.map((i) => (
                 <option key={i} value={i}>
                   Round {i}
                 </option>

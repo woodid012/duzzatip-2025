@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { USER_NAMES, TEAM_LOGOS, CURRENT_YEAR } from '@/app/lib/constants';
 import { useAppContext } from '@/app/context/AppContext';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
+import { firstRoundNumber } from '@/app/lib/roundOptions';
 import { useUserContext } from '../layout';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import useIsMobile from '@/app/hooks/useIsMobile';
@@ -42,6 +44,14 @@ const TippingResultsGrid = () => {
     }
   }, [currentRound]);
   
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one).
+  useEffect(() => {
+    if (selectedRound === '0' && firstRoundNumber(appFixtures) > 0) {
+      setSelectedRound(firstRoundNumber(appFixtures).toString());
+    }
+  }, [selectedRound, appFixtures]);
+
   // Get round info for the selected round
   useEffect(() => {
     if (!selectedRound) return;
@@ -358,6 +368,7 @@ function MobileTippingResults({
   setTab,
   currentRound
 }) {
+  const roundNumbers = useRoundOptions();
   const totalGames = fixtures.length;
   const ranked = rankUsers(allUserTips, yearTotals);
   // Competition ranking so users tied on every key share a rank (no fake 1st/2nd split)
@@ -409,7 +420,7 @@ function MobileTippingResults({
               onChange={(e) => setSelectedRound(e.target.value)}
               className="dz-select-dark text-sm"
             >
-              {Array.from({ length: 25 }, (_, i) => (
+              {roundNumbers.map((i) => (
                 <option key={i} value={i.toString()}>
                   {displayRound(i.toString())}
                 </option>
@@ -691,6 +702,7 @@ function DesktopTippingResults({
   getWinningTeam,
   currentRound
 }) {
+  const roundNumbers = useRoundOptions();
   const isCurrentRound = parseInt(selectedRound) === currentRound;
   
   return (
@@ -704,7 +716,7 @@ function DesktopTippingResults({
           onChange={(e) => setSelectedRound(e.target.value)}
           className="dz-select-dark"
         >
-          {Array.from({ length: 25 }, (_, i) => (
+          {roundNumbers.map((i) => (
             <option key={i} value={i.toString()}>
               {displayRound(i.toString())}
             </option>

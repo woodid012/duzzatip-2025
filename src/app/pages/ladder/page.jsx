@@ -10,6 +10,8 @@ import { calculateFinalsFixtures, getFinalsResults } from '@/app/lib/finals_util
 import { useUserContext } from '../layout';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import useIsMobile from '@/app/hooks/useIsMobile';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
+import { firstRoundNumber } from '@/app/lib/roundOptions';
 
 export default function LadderConsolidatedPage() {
   const { currentRound, selectedYear, fixtures } = useAppContext();
@@ -21,9 +23,10 @@ export default function LadderConsolidatedPage() {
     if (!fixtures || fixtures.length === 0) return currentRound ?? 0;
     const now = Date.now();
     const started = fixtures.filter((f) => new Date(f.DateUtc).getTime() <= now);
-    if (started.length === 0) return 0;
+    if (started.length === 0) return firstRoundNumber(fixtures);
     return Math.max(...started.map((f) => Number(f.RoundNumber)));
   }, [fixtures, currentRound]);
+  const roundNumbers = useRoundOptions();
   const [selectedRound, setSelectedRound] = useState(null);
   const [userChangedRound, setUserChangedRound] = useState(false);
   const [ladderData, setLadderData] = useState([]);
@@ -65,6 +68,12 @@ export default function LadderConsolidatedPage() {
     if (isLoggedIn) return;
     if (selectedRound !== publicRound) setSelectedRound(publicRound);
   }, [isLoggedIn, publicRound, selectedRound]);
+
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one).
+  useEffect(() => {
+    if (selectedRound === 0 && roundNumbers[0] > 0) setSelectedRound(roundNumbers[0]);
+  }, [selectedRound, roundNumbers]);
 
   // Calculate finals standings when viewing round 21+
   useEffect(() => {
@@ -423,11 +432,11 @@ export default function LadderConsolidatedPage() {
           <div className="flex items-center gap-2">
             <select
               id="round-select"
-              value={selectedRound || 0}
+              value={selectedRound ?? roundNumbers[0]}
               onChange={handleRoundChange}
               className="dz-select-dark"
             >
-              {[...Array(25)].map((_, i) => (
+              {roundNumbers.map((i) => (
                 <option key={i} value={i}>
                   {formatRoundName(i)}
                 </option>

@@ -13,6 +13,7 @@ import {
 } from '@/app/lib/rollingLockout';
 import useRoundLockStatus from '@/app/hooks/useRoundLockStatus';
 import { findPlayerPosition } from '@/app/lib/uniqueSelection';
+import { firstRoundNumber } from '@/app/lib/roundOptions';
 
 export default function useTeamSelection() {
   const {
@@ -197,6 +198,12 @@ export default function useTeamSelection() {
     if (!gameTime) return false;
     return new Date() >= gameTime;
   }, [localRound, getPlayerGameTime]);
+
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one) — move to its first round.
+  useEffect(() => {
+    if (localRound === 0 && firstRoundNumber(fixtures) > 0) setLocalRound(firstRoundNumber(fixtures));
+  }, [localRound, fixtures]);
 
   // Get the next upcoming lockout time for a round (next game that hasn't started yet).
   const getNextLockoutTime = useCallback((roundNumber) => {
@@ -458,11 +465,19 @@ export default function useTeamSelection() {
     }
   }, [fixtures, localRound, isPositionLocked]);
 
+  // False only for the first round of a season with no Opening Round: there
+  // is no earlier round to copy a team from. (Seasons with an Opening Round
+  // keep the historical behaviour, where rounds 0 and 1 both copy round 0.)
+  const hasPreviousRound = !(firstRoundNumber(fixtures) > 0 && localRound !== null && localRound <= firstRoundNumber(fixtures));
+
   // Copy from previous round
   const copyFromPreviousRound = useCallback(async (userId) => {
     // For round 1, we need to copy from round 0 (Opening Round)
     // For all other rounds, copy from localRound - 1
     const previousRound = localRound <= 1 ? 0 : localRound - 1;
+
+    // Nothing to copy from (the page hides the button in this case).
+    if (!hasPreviousRound) return;
     
     try {
       console.log(`Attempting to copy from round ${previousRound} to round ${localRound} for user ${userId}`);
@@ -526,7 +541,7 @@ export default function useTeamSelection() {
     } finally {
       setLoadingLocal(false);
     }
-  }, [localRound, selectedYear]);
+  }, [localRound, selectedYear, hasPreviousRound]);
 
   // Save team selections
 // Update the saveTeamSelections function in src/app/hooks/useTeamSelection.js
@@ -688,6 +703,7 @@ const saveTeamSelections = useCallback(async () => {
     cancelEditing,
     startEditing,
     copyFromPreviousRound,
+    hasPreviousRound,
     clearError
   };
 }

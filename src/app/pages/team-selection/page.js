@@ -4,6 +4,7 @@
 
 import { useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { useAppContext } from '@/app/context/AppContext';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
 import { useUserContext } from '../layout';
 import useTeamSelection from '@/app/hooks/useTeamSelection';
 import { USER_NAMES, POSITION_TYPES, BACKUP_POSITIONS } from '@/app/lib/constants';
@@ -44,6 +45,7 @@ function buildInjuryByName(injuries) {
 export default function TeamSelectionPage() {
   // Get just the current round from the app context for initial display
   const { currentRound, roundInfo, getSpecificRoundInfo, injuries } = useAppContext();
+  const roundNumbers = useRoundOptions(29);
   
   // Get selected user context
   const { selectedUserId } = useUserContext();
@@ -77,7 +79,8 @@ export default function TeamSelectionPage() {
     saveTeamSelections,
     cancelEditing,
     startEditing,
-    copyFromPreviousRound
+    copyFromPreviousRound,
+    hasPreviousRound
   } = useTeamSelection();
 
   const { addToast } = useToast();
@@ -385,7 +388,7 @@ export default function TeamSelectionPage() {
               className="dz-select-dark w-24 text-sm"
               disabled={inEditMode && !isAdmin} // Only disable for non-admin when editing
             >
-              {[...Array(29)].map((_, i) => (
+              {roundNumbers.map((i) => (
                 <option key={i} value={i}>
                   {i === 0 ? 'Opening' : i}
                 </option>
@@ -522,7 +525,7 @@ export default function TeamSelectionPage() {
             isRoundPartiallyLocked={isRoundPartiallyLocked}
             onPlayerChange={handlePlayerSelect}
             onBackupPositionChange={handleBackupPositionChange}
-            onCopyFromPrevious={copyFromPreviousRound}
+            onCopyFromPrevious={hasPreviousRound ? copyFromPreviousRound : undefined}
             duplicateWarnings={duplicateWarnings}
             injuries={injuries}
             playerScores={playerScores[selectedUserId] || EMPTY_SCORES}
@@ -544,7 +547,7 @@ export default function TeamSelectionPage() {
               isRoundPartiallyLocked={isRoundPartiallyLocked}
               onPlayerChange={handlePlayerSelect}
               onBackupPositionChange={handleBackupPositionChange}
-              onCopyFromPrevious={copyFromPreviousRound}
+              onCopyFromPrevious={hasPreviousRound ? copyFromPreviousRound : undefined}
               duplicateWarnings={duplicateWarnings}
               playerScores={playerScores[userId] || EMPTY_SCORES}
             />
@@ -690,7 +693,7 @@ const TeamCard = memo(function TeamCard({
       <div className="flex items-center justify-between mb-3 gap-2">
         <h2 className="text-lg sm:text-xl font-bold text-slate-900 min-w-0 truncate">{userName}</h2>
         <div className="flex items-center gap-2 shrink-0">
-          {isEditing && (
+          {isEditing && onCopyFromPrevious && (
             <button
               onClick={handleCopyFromPrevious}
               className="text-xs bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded"
