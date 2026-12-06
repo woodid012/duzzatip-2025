@@ -1,5 +1,5 @@
 /**
- * DuzzaTip 2026 — Check Squad Names API Route
+ * DuzzaTip — Check Squad Names API Route
  * GET /api/check-squad-names?token=...
  *
  * Diffs every active squad player name against the AFL API player list.
@@ -12,7 +12,7 @@ export const revalidate = 0;
 
 import { connectToDatabase } from "@/app/lib/mongodb";
 import { CURRENT_YEAR } from "@/app/lib/constants";
-import { AFL_COMP_SEASON_ID, getAFLToken } from "@/app/lib/lockoutShared";
+import { aflSquadUrl, getAFLToken } from "@/app/lib/lockoutShared";
 
 const TEAM_ABBREV = {
   "Adelaide Crows":    "ADE",
@@ -91,7 +91,7 @@ export async function GET(request) {
     const teamResults = await Promise.allSettled(
       menTeams.map(async (team) => {
         const squadRes = await fetch(
-          `https://aflapi.afl.com.au/afl/v2/squads?teamId=${team.id}&compSeasonId=${AFL_COMP_SEASON_ID}&pageSize=1000`,
+          aflSquadUrl(team.id),
           { headers, signal: AbortSignal.timeout(10000) }
         );
         const data = await squadRes.json();

@@ -3,11 +3,14 @@
 import { useRouter } from 'next/navigation';
 import { useAppContext } from '@/app/context/AppContext';
 import { CURRENT_YEAR } from '@/app/lib/constants';
+import { pastSeasons } from '@/app/lib/season';
 import ScoreboardHeader from '@/app/components/ScoreboardHeader';
 import { Trophy, ListOrdered, TrendingUp, CheckCircle2 } from 'lucide-react';
 
-// Previous seasons with data to browse (current season excluded).
-const PAST_SEASONS = [2025];
+// Previous seasons with data to browse (current season excluded), newest first.
+// Derived from the season config, so last season appears here by itself the
+// moment the app rolls into a new year.
+const PAST_SEASONS = pastSeasons(CURRENT_YEAR);
 
 const VIEWS = [
   { label: 'Round Results', path: '/pages/results', Icon: Trophy },

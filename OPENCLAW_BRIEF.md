@@ -150,7 +150,7 @@ POST https://duzzatip.vercel.app/api/lockout-notify?force=1&token=<NOTIFY_SECRET
 A Telegram message from @woodenduck_bot with:
 - Round + lockout countdown
 - 9-slot team (FF/TF/OFF/MID/TAK/RUC/Bench/Res A/Res B) + projected pts
-- Each player tagged with data source: `[2025(23g)]`, `[2026(5g)]`, or `[blend(5+23g)]`
+- Each player tagged with data source — last season `[2026(23g)]`, this season `[2027(5g)]`, or `[blend(5+23g)]` (the years follow the current season)
 - Bench line shows expected pts gain: `🪑 Bench — Bontempelli, M → MID (+7.4pts exp)`
 - Alerts: 🚫 bye players, ✗ not named, ⚡ emergencies, ⚠ injury doubts
 - All round tips with win% and 💀DC suggestion
@@ -215,15 +215,15 @@ computed over all game-pair combinations from historical data. This means:
 
 Reserve A and Reserve B are re-picked from what remains after bench is chosen.
 
-### 2025 → 2026 score blending
-Before the 2026 season has enough data, player scores are blended:
+### Last season → this season score blending
+Before the current season has enough data, player scores are blended with last season's (the years roll automatically — see `src/app/lib/season.js`):
 ```
-w = min(games_played_2026, 10) / 10
-blended_score = w × score_2026 + (1−w) × score_2025
+w = min(games_played_this_season, 10) / 10
+blended_score = w × score_this_season + (1−w) × score_last_season
 ```
-- **Opening Round**: w=0 → pure 2025 role-fit scores
-- **After 10 rounds**: w=1 → fully trusts 2026 data
-- Source shown per player: `[2025(23g)]`, `[blend(3+23g)]`, `[2026(10g)]`
+- **Start of season**: w=0 → pure last-season role-fit scores
+- **After 10 games**: w=1 → fully trusts this season's data
+- Source shown per player: `[<last year>(23g)]`, `[blend(3+23g)]`, `[<this year>(10g)]`
 
 ### What makes a good Reserve pick
 - **Reserve A** (FF/TF/RUC backup): pick a player who scores well as a forward or ruck.
@@ -248,11 +248,11 @@ blended_score = w × score_2026 + (1−w) × score_2025
 - "Did my team get saved?" → trigger response includes savedTeam/savedTips
 - "Give me a pre-teams lineup preview" →
   `GET /api/lockout-notify?dry=1&force=1&preteams=1&round=<N>&token=<NOTIFY_SECRET>`
-  Returns JSON with `preview` field containing the full lineup based on 2025 role-fit scores.
+  Returns JSON with `preview` field containing the full lineup based on last season's role-fit scores.
   Nothing is saved or sent to Telegram.
 - "Send me the player stats / position report" or "how does my squad rank by position?" →
   `POST https://duzzatip.vercel.app/api/stats-report?send=1&token=<NOTIFY_SECRET>`
-  This sends a multi-message Telegram breakdown of your squad's 2025 position scores.
+  This sends a multi-message Telegram breakdown of your squad's last-season position scores.
   Add `&league=1` to also see league-wide top players per position.
   Add `&pos=MID` to filter to a single position (FF/TF/OFF/MID/TAK/RUC).
   Add `&format=text` to get plain text response instead of JSON.

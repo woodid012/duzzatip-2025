@@ -1,8 +1,22 @@
-// AFL 2026 Injury List
+// Static injury list — the FALLBACK for when MongoDB's scraped list
+// (`injuries` collection, _id `injuries_<year>`, refreshed twice a week by
+// /api/update-injuries) is empty or unreachable.
+//
+// A hand-typed list is only true for the season it was typed in, so it is
+// tagged with STATIC_INJURIES_YEAR and exported as INJURIES only while that is
+// the current season. In any other season INJURIES is {} — nobody gets flagged
+// from last year's list. To refresh it for a new pre-season draft, replace the
+// entries below and bump STATIC_INJURIES_YEAR (optional: the scraped list is
+// preferred everywhere).
+//
+// CommonJS so the root CLI scripts can require it; Next imports it via interop.
 // Source: afl.com.au/matches/injury-list — Updated: March 3-4, 2026
+const { CURRENT_YEAR } = require("./season");
+
+const STATIC_INJURIES_YEAR = 2026;
 // Status: SEASON (out entire season), MONTHS (out months/TBC long-term), WEEKS (out weeks), DOUBT (test/game-day decision), MANAGED (light duties)
 
-const INJURIES = {
+const STATIC_INJURIES = {
   // Adelaide
   "Dan Curtin":            { status: "MONTHS", detail: "Knee, TBC" },
   "Mark Keane":            { status: "MONTHS", detail: "Leg, TBC" },
@@ -164,7 +178,7 @@ const INJURIES = {
   "Liam Duggan":           { status: "DOUBT",  detail: "Concussion, test" },
   "Harry Edwards":         { status: "MONTHS", detail: "Concussion, TBC" },
   "Reuben Ginbey":         { status: "DOUBT",  detail: "Foot, test" },
-  "Jack Graham":           { status: "DOUBT",  detail: "Hamstring, test" },
+  "Jack Graham":           { status: "WEEKS",  detail: "Hamstring, 2-3 weeks" },
   "Tom Gross":             { status: "WEEKS",  detail: "Hamstring, 5-7 weeks" },
   "Jack Hutchinson":       { status: "WEEKS",  detail: "Ankle, 7-9 weeks" },
   "Tim Kelly":             { status: "DOUBT",  detail: "Hamstring, test" },
@@ -185,13 +199,42 @@ const INJURIES = {
   "Cody Weightman":        { status: "MONTHS", detail: "Knee, TBC" },
 };
 
-// Status display config
-const INJURY_DISPLAY = {
-  SEASON: { label: "OUT SEASON", color: "\x1b[31m" },   // red
-  MONTHS: { label: "OUT MONTHS", color: "\x1b[33m" },   // yellow
-  WEEKS:  { label: "OUT WEEKS",  color: "\x1b[33m" },   // yellow
-  DOUBT:  { label: "DOUBT",      color: "\x1b[35m" },   // magenta
-  MANAGED:{ label: "MANAGED",    color: "\x1b[36m" },   // cyan
+// Tailwind classes + label per status
+const INJURY_CONFIG = {
+  SEASON:  { dot: "bg-red-500",    badge: "bg-red-100 text-red-700 border-red-300",    label: "OUT SEASON" },
+  MONTHS:  { dot: "bg-orange-500", badge: "bg-orange-100 text-orange-700 border-orange-300", label: "OUT MONTHS" },
+  WEEKS:   { dot: "bg-yellow-500", badge: "bg-yellow-100 text-yellow-700 border-yellow-300", label: "OUT WEEKS"  },
+  DOUBT:   { dot: "bg-purple-500", badge: "bg-purple-100 text-purple-700 border-purple-300", label: "DOUBT R1"  },
+  MANAGED: { dot: "bg-blue-400",   badge: "bg-blue-100 text-blue-700 border-blue-300",   label: "MANAGED"    },
+  HEALTHY: { dot: "bg-green-500",  badge: "bg-green-100 text-green-700 border-green-300", label: "Fit"        },
 };
 
-module.exports = { INJURIES, INJURY_DISPLAY };
+// ANSI colours + label per status (terminal tools)
+const INJURY_DISPLAY = {
+  SEASON:  { label: "OUT SEASON", color: "\x1b[31m" },   // red
+  MONTHS:  { label: "OUT MONTHS", color: "\x1b[33m" },   // yellow
+  WEEKS:   { label: "OUT WEEKS",  color: "\x1b[33m" },   // yellow
+  DOUBT:   { label: "DOUBT",      color: "\x1b[35m" },   // magenta
+  MANAGED: { label: "MANAGED",    color: "\x1b[36m" },   // cyan
+};
+
+const INJURIES = CURRENT_YEAR === STATIC_INJURIES_YEAR ? STATIC_INJURIES : {};
+
+// The scraped list is keyed "Player Name (Team)"; everything that looks a
+// player up by bare name wants "Player Name". Returns a bare-name-keyed copy.
+function injuriesByPlayerName(players) {
+  const out = {};
+  for (const [key, info] of Object.entries(players || {})) {
+    out[key.replace(/\s*\([^)]*\)\s*$/, "")] = info;
+  }
+  return out;
+}
+
+module.exports = {
+  STATIC_INJURIES_YEAR,
+  STATIC_INJURIES,
+  INJURIES,
+  INJURY_CONFIG,
+  INJURY_DISPLAY,
+  injuriesByPlayerName,
+};

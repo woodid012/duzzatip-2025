@@ -1,7 +1,11 @@
 // Draft constants for the annual player draft
 // DRAFT_ORDER is the hardcoded fallback — prefer loading from DB via loadDraftOrderFromDB
 
-export const DRAFT_ORDER = [6, 4, 7, 8, 1, 3, 2, 5]; // 2026 draft order based on 2025 results (spoon first, champion last)
+// Fallback only: the 2026 order (from the 2025 results; spoon first, champion
+// last). Each new season's order is read from `<last year>_final_standings`,
+// which the ladder page saves at the end of the season — `npm run season:check`
+// tells you if that document is missing before the draft.
+export const DRAFT_ORDER = [6, 4, 7, 8, 1, 3, 2, 5];
 
 export const ROUNDS_PER_DRAFT = 18;
 export const USERS_PER_DRAFT = 8;

@@ -13,6 +13,7 @@ import {
   nextLockoutTime,
 } from '@/app/lib/rollingLockout';
 import useRoundLockStatus from '@/app/hooks/useRoundLockStatus';
+import { firstRoundNumber } from '@/app/lib/roundOptions';
 
 export default function useTipping(initialUserId = '', { isAdmin = false } = {}) {
   const { currentRound, roundInfo, fixtures, changeRound, selectedYear, isPastYear } = useAppContext();
@@ -222,6 +223,12 @@ export default function useTipping(initialUserId = '', { isAdmin = false } = {})
     // isEditing is left out on purpose: starting an edit must not reload the tips.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localRound, selectedUserId, roundFixtures, selectedYear]);
+
+  // A season with no Opening Round has no round 0 to sit on (e.g. after
+  // switching from a season that has one) — move to its first round.
+  useEffect(() => {
+    if (localRound === 0 && firstRoundNumber(fixtures) > 0) setLocalRound(firstRoundNumber(fixtures));
+  }, [localRound, fixtures]);
 
   // Handle local round change
   const handleRoundChange = (newRound) => {

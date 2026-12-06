@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { FinalsAuthProvider, useFinalsAuth } from './context';
+import { CURRENT_YEAR } from '@/app/lib/constants';
 
 // Standalone chrome for the open-registration Duzza Finals mini-app — no
 // dependency on the main app's shell/nav. Nests under the root layout
@@ -59,7 +60,7 @@ function HeaderNav() {
             <div className="min-w-0">
               <div className="text-base font-black tracking-tight text-slate-900 leading-none truncate">Duzza Finals</div>
               <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-600 leading-none mt-0.5">
-                AFL Finals 2026
+                AFL Finals {CURRENT_YEAR}
               </div>
             </div>
           </Link>

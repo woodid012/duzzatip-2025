@@ -1,6 +1,13 @@
 // app/lib/constants.js
 
-export const CURRENT_YEAR = new Date().getFullYear();
+import season from './season';
+
+// The season everything defaults to. Derived in ./season.js (Melbourne calendar
+// year, overridable with SEASON_YEAR / NEXT_PUBLIC_SEASON_YEAR) — never hardcode
+// a year anywhere else.
+export const CURRENT_YEAR = season.CURRENT_YEAR;
+export const PREVIOUS_YEAR = season.PREVIOUS_YEAR;
+export const FIRST_SEASON = season.FIRST_SEASON;
 
 // Initial values
 export const LATEST_ROUND = 0;

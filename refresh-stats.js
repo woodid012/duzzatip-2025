@@ -38,7 +38,7 @@ require("dotenv").config({ path: ".env.local" });
 const { MongoClient } = require("mongodb");
 const { getAFLToken, aflMatchesUrl } = require("./src/app/lib/lockoutShared");
 
-const YEAR = 2026;
+const { CURRENT_YEAR: YEAR } = require("./src/app/lib/season");
 const MONGODB_URI = process.env.MONGODB_URI ||
   (() => { throw new Error("MONGODB_URI is not set (.env.local)"); })();
 
@@ -246,7 +246,7 @@ if (require.main === module) {
   if (roundArg) {
     rounds = [parseInt(roundArg.split("=")[1], 10)];
   } else {
-    const fx = require("./public/afl-2026.json");
+    const fx = require(`./public/afl-${YEAR}.json`);
     const now = new Date();
     const upcoming = fx.filter(f => f.RoundNumber > 0 && new Date(f.DateUtc) > now)
       .sort((a, b) => new Date(a.DateUtc) - new Date(b.DateUtc));

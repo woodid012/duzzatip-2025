@@ -9,6 +9,7 @@
 // Registration here is deliberately low-friction (name + email + password,
 // no verification flow) — this is a side comp, not a security boundary.
 import crypto from 'crypto';
+import { CURRENT_YEAR } from './season';
 
 const SECRET =
   process.env.AUTH_SECRET ||
@@ -51,7 +52,10 @@ function sign(payload) {
 }
 
 export function signFinalsSession(entrantId, ttlMs = FINALS_SESSION_TTL_MS) {
-  const payload = b64url(JSON.stringify({ entrantId: Number(entrantId), exp: Date.now() + ttlMs }));
+  // `year` pins the session to its season: entrant ids restart every season
+  // (<year>_entrants), so last year's cookie must not log anyone in as whoever
+  // holds the same id this year.
+  const payload = b64url(JSON.stringify({ entrantId: Number(entrantId), year: CURRENT_YEAR, exp: Date.now() + ttlMs }));
   return `${payload}.${sign(payload)}`;
 }
 
@@ -67,6 +71,8 @@ export function verifyFinalsSession(token) {
     const json = Buffer.from(payload.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString();
     const data = JSON.parse(json);
     if (!data || typeof data.entrantId !== 'number' || !data.exp || Date.now() > data.exp) return null;
+    // Sessions signed before the year was recorded were all 2026's.
+    if ((data.year ?? 2026) !== CURRENT_YEAR) return null;
     return { entrantId: data.entrantId };
   } catch {
     return null;

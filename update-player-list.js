@@ -1,12 +1,12 @@
 'use strict';
 /**
- * DuzzaTip 2026 — Direct AFL API → MongoDB player sync (CLI)
+ * DuzzaTip — Direct AFL API → MongoDB player sync (CLI)
  *
- * The AFL API is the source of truth (it's where 2026_game_results stats come
+ * The AFL API is the source of truth (it's where <year>_game_results stats come
  * from), so player names/teams must match it exactly. This script:
  *   1. Pulls every men's squad from the official AFL API
- *   2. Replaces the `2026_players` collection with the fresh roster
- *   3. Syncs team + provider_id on active rows in `2026_squads`
+ *   2. Replaces the `<year>_players` collection with the fresh roster
+ *   3. Syncs team + provider_id on active rows in `<year>_squads`
  *   4. Prints a diff (added / team-changed / removed) vs. what was in the DB
  *
  * AFL API is fetched via curl because Node's https is blocked by the local
@@ -15,14 +15,16 @@
  *
  * Run: node update-player-list.js            (apply changes)
  *      node update-player-list.js --dry-run  (show diff, write nothing)
+ *
+ * <year> is the current season (src/app/lib/season.js). To load NEXT season's
+ * list before New Year: node update-player-list.js --year=2027
  */
 
 require('dotenv').config({ path: '.env.local' });
 const { execSync } = require('child_process');
 const { MongoClient } = require('mongodb');
-const { AFL_COMP_SEASON_ID, AFL_TOKEN_URL, AFL_TOKEN_REQUEST } = require('./src/app/lib/lockoutShared');
-
-const CURRENT_YEAR = new Date().getFullYear();
+const { AFL_TOKEN_URL, AFL_TOKEN_REQUEST, aflSquadUrl } = require('./src/app/lib/lockoutShared');
+const { CURRENT_YEAR, resolveAflCompSeasonId } = require('./src/app/lib/season');
 const DRY_RUN = process.argv.includes('--dry-run');
 
 const MONGODB_URI = process.env.MONGODB_URI ||
@@ -60,6 +62,8 @@ function curl(url, opts = {}) {
 }
 
 async function fetchAflRoster() {
+  const compSeasonId = await resolveAflCompSeasonId(CURRENT_YEAR);
+  console.log(`Season ${CURRENT_YEAR} (AFL compSeasonId ${compSeasonId})`);
   console.log('Fetching AFL API token...');
   const tok = curl(AFL_TOKEN_URL, AFL_TOKEN_REQUEST);
   const hdrs = { 'x-media-mis-token': tok.token };
@@ -74,10 +78,7 @@ async function fetchAflRoster() {
     const englishName = team.club?.name || team.name;
     const abbrev = TEAM_ABBREV[englishName] || team.abbreviation;
     process.stdout.write(`  ${abbrev}...`);
-    const data = curl(
-      `https://aflapi.afl.com.au/afl/v2/squads?teamId=${team.id}&compSeasonId=${AFL_COMP_SEASON_ID}&pageSize=1000`,
-      { headers: hdrs }
-    );
+    const data = curl(aflSquadUrl(team.id), { headers: hdrs });
     const players = data.squad?.players || [];
     for (const p of players) {
       allPlayers.push({
@@ -105,7 +106,7 @@ async function main() {
   const playersCol = db.collection(`${CURRENT_YEAR}_players`);
   const squadsCol = db.collection(`${CURRENT_YEAR}_squads`);
 
-  // ── Diff vs. what's currently in 2026_players ──────────────────────────────
+  // ── Diff vs. what's currently in <year>_players ──────────────────────────────
   const existing = await playersCol.find({}).toArray();
   const oldMap = new Map(existing.map(p => [p.player_name, p.team_name]));
   const newMap = new Map(allPlayers.map(p => [p.player_name, p.team_name]));
@@ -119,7 +120,7 @@ async function main() {
     if (!newMap.has(name)) removed.push({ name, team });
   }
 
-  console.log('\n=== CHANGES vs 2026_players ===');
+  console.log(`\n=== CHANGES vs ${CURRENT_YEAR}_players ===`);
   if (added.length) {
     console.log(`\n+ ADDED (${added.length}):`);
     added.sort((a, b) => a.name.localeCompare(b.name)).forEach(p => console.log(`  + ${p.name} (${p.team})`));
@@ -140,7 +141,7 @@ async function main() {
     return;
   }
 
-  // ── Replace 2026_players with the fresh roster ─────────────────────────────
+  // ── Replace <year>_players with the fresh roster ─────────────────────────────
   await playersCol.deleteMany({});
   const ins = await playersCol.insertMany(
     allPlayers.map(p => ({
@@ -149,7 +150,7 @@ async function main() {
       team_name: p.team_name,
     }))
   );
-  console.log(`\n2026_players: replaced with ${ins.insertedCount} players.`);
+  console.log(`\n${CURRENT_YEAR}_players: replaced with ${ins.insertedCount} players.`);
 
   // ── Sync team + provider_id on active squad rows ───────────────────────────
   const playerByNameTeam = {};
@@ -185,7 +186,7 @@ async function main() {
     }
   }
 
-  console.log(`2026_squads: ${teamUpdates.length} team updates, ${idUpdates.length} provider_id updates.`);
+  console.log(`${CURRENT_YEAR}_squads: ${teamUpdates.length} team updates, ${idUpdates.length} provider_id updates.`);
   if (teamUpdates.length) teamUpdates.forEach(u => console.log(`  ~ ${u}`));
 
   await client.close();

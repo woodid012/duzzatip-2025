@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useState, useContext, useEffect, useRef, useCallback, useMemo } from 'react';
-import { CURRENT_YEAR, MAIN_SEASON_FINAL_ROUND } from '@/app/lib/constants';
+import { CURRENT_YEAR, FIRST_SEASON, MAIN_SEASON_FINAL_ROUND } from '@/app/lib/constants';
 
 // The season pages' round logic lives in a 0-24 world; AFL finals rounds
 // (25+, synced for the Duzza Finals side comp) must not advance it. The full
@@ -63,7 +63,7 @@ export function AppProvider({ children }) {
       const savedYear = localStorage.getItem('selectedYear');
       if (savedYear) {
         const parsedYear = parseInt(savedYear);
-        if (parsedYear >= 2025 && parsedYear <= CURRENT_YEAR) {
+        if (parsedYear >= FIRST_SEASON && parsedYear <= CURRENT_YEAR) {
           setSelectedYear(parsedYear);
         }
       }

@@ -1,10 +1,11 @@
-// Audit 2026 Dead Cert opportunities for User 4 vs the ≥67% rule.
+// Audit the current season's Dead Cert opportunities for User 4 vs the ≥67% rule.
+// Another season: node audit-dc.js --year=2026
 require("dotenv").config({ path: ".env.local" });
 const { MongoClient } = require("mongodb");
 const axios = require("axios");
 
 const MY_USER = 4;
-const YEAR = 2026;
+const { CURRENT_YEAR: YEAR } = require("./src/app/lib/season");
 const WIN = 6, LOSS = -12;
 
 // Squiggle's 18 team names → our fixture-file team names. See route.js for the

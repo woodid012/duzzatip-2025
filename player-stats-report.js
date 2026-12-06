@@ -2,7 +2,8 @@
 /**
  * DuzzaTip — Player Position Scores Report
  *
- * Uses 2025 season data to rank players by each fantasy position.
+ * Uses LAST season's data (the season before the current one) to rank players
+ * by each fantasy position. Override: node player-stats-report.js --year=2027
  * Also shows where your squad players rank, to help calibrate optimal lineup choices.
  *
  * Usage:
@@ -19,7 +20,8 @@ const { MongoClient } = require("mongodb");
 
 // ===== Config =====
 const MY_USER   = 4;
-const YEAR      = 2025;
+// YEAR = the season the stats come from (last season); SQUAD_YEAR = whose squad.
+const { CURRENT_YEAR: SQUAD_YEAR, PREVIOUS_YEAR: YEAR } = require("./src/app/lib/season");
 const MIN_GAMES = 5;    // min games for a valid average
 const MIN_TOG   = 50;   // min time-on-ground %
 const TOP_N     = 8;    // top N players shown per position in league list
@@ -83,17 +85,17 @@ function bestPos(scores) {
   return Object.entries(scores).sort((a, b) => b[1] - a[1])[0][0];
 }
 
-// ===== Load 2025 stats =====
-async function loadStats2025(db) {
+// ===== Load last season's stats =====
+async function loadSeasonStats(db) {
   const byPlayer = {};
 
-  // 1. Try MongoDB 2025_game_results
+  // 1. Try MongoDB <YEAR>_game_results
   try {
-    const docs = await db.collection("2025_game_results")
+    const docs = await db.collection(`${YEAR}_game_results`)
       .find({ timeOnGroundPercentage: { $gte: MIN_TOG } })
       .toArray();
     if (docs.length > 0) {
-      console.log(`Loaded ${docs.length} game records from MongoDB 2025_game_results`);
+      console.log(`Loaded ${docs.length} game records from MongoDB ${YEAR}_game_results`);
       for (const d of docs) {
         const name = d.player_name;
         if (!byPlayer[name]) byPlayer[name] = { name, team: d.team_name, games: [] };
@@ -101,14 +103,17 @@ async function loadStats2025(db) {
       }
       return byPlayer;
     }
-  } catch (_) { /* no 2025 MongoDB data */ }
+  } catch (_) { /* no MongoDB data for that season */ }
 
-  // 2. Fall back to CSV
-  const csvPath = "./afl-stats-1771399552485.csv";
-  if (!fs.existsSync(csvPath)) {
-    throw new Error("No 2025 data found — MongoDB empty and CSV not present");
+  // 2. Fall back to a dfsaustralia.com stats CSV for that season, if one has
+  //    been dropped in the project root as afl-stats-<YEAR>.csv (the legacy
+  //    2025 download keeps its original filename).
+  const csvPath = [`./afl-stats-${YEAR}.csv`, ...(YEAR === 2025 ? ["./afl-stats-1771399552485.csv"] : [])]
+    .find(f => fs.existsSync(f));
+  if (!csvPath) {
+    throw new Error(`No ${YEAR} data found — MongoDB ${YEAR}_game_results empty and ./afl-stats-${YEAR}.csv not present`);
   }
-  console.log("Loading 2025 stats from CSV fallback...");
+  console.log(`Loading ${YEAR} stats from CSV fallback (${csvPath})...`);
 
   const raw = fs.readFileSync(csvPath, "utf8");
   // CSV has 3 header rows before the actual data
@@ -166,7 +171,7 @@ function buildPlayers(byPlayer) {
 async function loadSquad(db) {
   try {
     // Each player is a separate document: { user_id, player_name, Active, team, ... }
-    const docs = await db.collection("2026_squads")
+    const docs = await db.collection(`${SQUAD_YEAR}_squads`)
       .find({ user_id: MY_USER, Active: { $ne: 0 } })
       .toArray();
     return docs.map(d => d.player_name).filter(Boolean);
@@ -184,9 +189,9 @@ function buildReport(players, squadNames) {
   // Message 1: Header + legend
   const totalPlayers = players.length;
   const hdr = [
-    `🏉 DuzzaTip — 2025 Player Scores by Position`,
+    `🏉 DuzzaTip — ${YEAR} Player Scores by Position`,
     `📊 ${totalPlayers} players analysed (min ${MIN_GAMES}g, TOG≥${MIN_TOG}%)`,
-    `Data source: 2025 AFL season`,
+    `Data source: ${YEAR} AFL season`,
     ``,
     `Scoring formulas:`,
     `  FF  = Goals×9 + Behinds`,
@@ -237,7 +242,7 @@ function buildReport(players, squadNames) {
           lines.push(`  #${rank}/${sorted.length}  ${p.scores[pos].toFixed(1).padStart(5)}  ${dn(p.name)} (${p.team}) top ${100-pct}%${bestFlag}`);
         }
       } else {
-        lines.push(`Your squad: (no players with 2025 data at this pos)`);
+        lines.push(`Your squad: (no players with ${YEAR} data at this pos)`);
       }
       lines.push("");
     }
@@ -311,8 +316,8 @@ async function main() {
   await client.connect();
   const db = client.db("afl_database");
 
-  console.log("Loading 2025 player stats...");
-  const byPlayer = await loadStats2025(db);
+  console.log(`Loading ${YEAR} player stats...`);
+  const byPlayer = await loadSeasonStats(db);
   const players  = buildPlayers(byPlayer);
   console.log(`Built scores for ${players.length} players`);
 

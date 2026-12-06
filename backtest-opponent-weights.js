@@ -27,14 +27,21 @@ const { buildOpponentMultipliers, pruneFinalsCandidates } = require("./src/app/l
 const MONGODB_URI = process.env.MONGODB_URI ||
   (() => { throw new Error("MONGODB_URI is not set (.env.local)"); })();
 const DB_NAME = "afl_database";
-const YEARS = [2024, 2025, 2026];
+// Seasons to replay: the current one and the two before it, or --years=2025,2026,2027.
+const { CURRENT_YEAR } = require("./src/app/lib/season");
+const yearsArg = process.argv.find(a => a.startsWith("--years="));
+const YEARS = yearsArg
+  ? yearsArg.split("=")[1].split(",").map(Number).filter(Number.isInteger)
+  : [CURRENT_YEAR - 2, CURRENT_YEAR - 1, CURRENT_YEAR];
 const WINDOWS = [4, 6, 8, "all"];
 const SHRINKS = [0.25, 0.5, 0.75, 1.0];
 const OPP_MIN_GAMES = 3;
 const PLAYER_MIN_HISTORY = 2;
 const PRUNE_TOP_N = 12;
 const MIN_ROUND = 6;
-const LAST_WEEK = { year: 2026, round: 26 };
+// The single round shown in the "last week" detail block (first Duzza Finals
+// week of the newest season replayed).
+const LAST_WEEK = { year: YEARS[YEARS.length - 1], round: 26 };
 const ROBUST = process.argv.includes("--robust");
 const FIXED_KEY = configKey(4, 0.5); // the config under scrutiny
 
@@ -368,9 +375,9 @@ async function main() {
   for (const year of YEARS) printTable(`Year ${year}`, year);
   printTable("Pooled (all years)", "pooled");
 
-  // ── Last week block: 2026 round 26 ──────────────────────────────────
+  // ── Last week block ──────────────────────────────────
   console.log(`\n=== LAST WEEK: ${LAST_WEEK.year} Round ${LAST_WEEK.round} — baseline vs best (${bestKey}) ===`);
-  const lwCtx = perYear[LAST_WEEK.year].contexts[LAST_WEEK.round];
+  const lwCtx = perYear[LAST_WEEK.year]?.contexts?.[LAST_WEEK.round];
   if (!lwCtx) {
     console.log("(no data for this round)");
   } else {

@@ -1,7 +1,6 @@
 import { connectToDatabase } from "@/app/lib/mongodb";
 import { withReadCache } from "@/app/lib/apiUtils";
-
-const YEAR = 2026;
+import { CURRENT_YEAR as YEAR } from "@/app/lib/constants";
 
 export async function GET() {
   try {

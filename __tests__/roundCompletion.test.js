@@ -115,6 +115,19 @@ describe('isRoundComplete across instances', () => {
     expect(ttl).toBeLessThanOrEqual(5 * 60 * 1000);
   });
 
+  test('a past season is judged on its own scores, never on this season\'s AFL API', async () => {
+    // The AFL API only knows the CURRENT comp season: asked about last year's
+    // round 27 it would describe this year's (unplayed) round 27.
+    const { isRoundComplete } = loadModules();
+    global.fetch = jest.fn();
+
+    await expect(isRoundComplete(27, YEAR)).resolves.toBe(true);
+    await expect(isRoundComplete(28, YEAR)).resolves.toBe(false);
+
+    expect(global.fetch).not.toHaveBeenCalled();
+    delete global.fetch;
+  });
+
   test('a round other instances call finished is never un-finished', async () => {
     const { isRoundComplete, setShared } = loadModules({ shared: { [key(28)]: true } });
 

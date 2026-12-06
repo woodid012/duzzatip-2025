@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { USER_NAMES, TEAM_LOGOS } from '@/app/lib/constants';
 import MobileTipResults from './MobileTipResults';
+import useRoundOptions from '@/app/hooks/useRoundOptions';
 
 // Small pulsing dot used on live scores (green to flag a game in progress)
 const LiveDot = ({ className = 'bg-emerald-500 mr-1' }) => (
@@ -287,6 +288,7 @@ export default function MobileLiveScoreboard({
   onRefresh,
   isRefreshing = false,
 }) {
+  const roundNumbers = useRoundOptions();
   const [tab, setTab] = useState('team');
   const [mode, setMode] = useState('scores'); // 'scores' (team scores) | 'tips'
   const [openGame, setOpenGame] = useState(null); // index of expanded fixture
@@ -366,7 +368,7 @@ export default function MobileLiveScoreboard({
             onChange={onRoundChange}
             className="dz-select shrink-0 py-1.5 text-sm"
           >
-            {[...Array(25)].map((_, i) => (
+            {roundNumbers.map((i) => (
               <option key={i} value={i}>{displayRoundName(i)}</option>
             ))}
           </select>

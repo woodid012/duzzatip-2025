@@ -3,6 +3,8 @@
 // src/app/lib/duzzaFinals.js, which pulls in server-only modules.
 // The API's own per-week `label` is always preferred once it's loaded; these
 // are just what renders before that first response lands.
+import { CURRENT_YEAR, duzzaFinalsWeekHints } from '@/app/lib/season';
+
 export const FINALS_ROUNDS = [26, 27, 28, 29];
 
 export const FALLBACK_WEEK_LABELS = {
@@ -12,13 +14,9 @@ export const FALLBACK_WEEK_LABELS = {
   29: 'Grand Final',
 };
 
-// Only the two weeks the brief gives explicit dates for — the middle two
-// shift with how the finals fall, and stay "fixtures TBC" until AFL confirms
-// them anyway.
-export const WEEK_DATE_HINTS = {
-  26: 'Sep 3–5',
-  27: null,
-  29: 'Sep 26',
-};
+// Date hints shown before the AFL confirms fixtures. They change every year, so
+// they live with the other per-season facts in lib/season.js
+// (SEASONS[year].duzzaFinalsWeekHints); a week with no hint renders "TBC".
+export const WEEK_DATE_HINTS = duzzaFinalsWeekHints(CURRENT_YEAR);
 
 export const weekNumberForRound = (round) => round - 25;
