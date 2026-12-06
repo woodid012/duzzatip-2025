@@ -258,8 +258,11 @@ export default function PagesLayout({ children }) {
 
   // Save selectedYear to localStorage when it changes
   useEffect(() => {
+    // Only a PAST season is remembered. Remembering the current one would, after
+    // New Year, reopen the app on what has become last season.
     if (typeof window !== 'undefined' && selectedYear) {
-      localStorage.setItem('selectedYear', selectedYear.toString());
+      if (selectedYear === CURRENT_YEAR) localStorage.removeItem('selectedYear');
+      else localStorage.setItem('selectedYear', selectedYear.toString());
     }
   }, [selectedYear]);
 

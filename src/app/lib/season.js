@@ -72,19 +72,44 @@ function parseYear(raw) {
 // Set NEXT_PUBLIC_SEASON_YEAR on Vercel rather than SEASON_YEAR alone, or the
 // browser and the API will disagree about the season. Each variable is read
 // with a literal `process.env.X` so Next can inline the public one.
+// A --year that can't be used is an ERROR, never silently "this season": the
+// scripts that take it write to `<year>_…` collections, and quietly running
+// against the wrong season is the worst outcome.
 function argvSeasonYear(argv) {
-  const arg = (argv || []).find(a => typeof a === 'string' && a.startsWith('--year='));
-  return arg ? parseYear(arg.slice('--year='.length)) : null;
+  const args = (argv || []).filter(a => typeof a === 'string');
+  const arg = args.find(a => a === '--year' || a.startsWith('--year='));
+  if (!arg) return null;
+  const year = arg === '--year' ? null : parseYear(arg.slice('--year='.length));
+  if (year === null) {
+    throw new Error(`Bad season argument "${arg}" — use --year=YYYY (${FIRST_SEASON} or later), e.g. --year=${calendarSeasonYear() + 1}`);
+  }
+  return year;
+}
+
+// Only a CLI script's own arguments count (node <script> …); a `--year` in some
+// other process's argv (next, jest) is not ours to interpret.
+function cliArgv() {
+  try {
+    const argv = process.argv;
+    const script = String(argv[1] || '');
+    if (/[\\/]node_modules[\\/]/.test(script)) return null;
+    return argv.slice(2);
+  } catch { return null; } // no process (browser)
 }
 
 function envSeasonYear() {
   let pub = null;
   let priv = null;
-  let argv = null;
   try { pub = process.env.NEXT_PUBLIC_SEASON_YEAR; } catch { /* no process */ }
   try { priv = process.env.SEASON_YEAR; } catch { /* no process */ }
-  try { argv = process.argv; } catch { /* no process (browser) */ }
-  return argvSeasonYear(argv) ?? parseYear(pub) ?? parseYear(priv);
+  let fromArgv = null;
+  try {
+    fromArgv = argvSeasonYear(cliArgv());
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  return fromArgv ?? parseYear(pub) ?? parseYear(priv);
 }
 
 const CURRENT_YEAR = envSeasonYear() ?? calendarSeasonYear();

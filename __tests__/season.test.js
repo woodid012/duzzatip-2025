@@ -56,6 +56,13 @@ describe('CURRENT_YEAR', () => {
     expect(s.argvSeasonYear(['node', 'x.js'])).toBeNull();
     expect(s.argvSeasonYear(undefined)).toBeNull();
   });
+
+  test('a --year that cannot be used is an error, never silently "this season"', () => {
+    const s = loadSeasonAt('2026-12-06T00:00:00Z');
+    expect(() => s.argvSeasonYear(['--year', '2027'])).toThrow(/--year=YYYY/);
+    expect(() => s.argvSeasonYear(['--year=2024'])).toThrow(/--year=YYYY/);
+    expect(() => s.argvSeasonYear(['--year=next'])).toThrow(/--year=YYYY/);
+  });
 });
 
 describe('past seasons', () => {
@@ -220,5 +227,27 @@ describe('static injury fallback', () => {
       'Sam Darcy': { status: 'DOUBT', detail: 'Test' },
     });
     expect(injuriesByPlayerName(undefined)).toEqual({});
+  });
+});
+
+describe('isRealFixture', () => {
+  const { isRealFixture } = require('../src/app/lib/lockoutShared');
+
+  test('finals placeholders in the season file are not fixtures', () => {
+    expect(isRealFixture({ HomeTeam: 'Sydney Swans', AwayTeam: 'GWS GIANTS' })).toBe(true);
+    expect(isRealFixture({ HomeTeam: '1st', AwayTeam: '4th' })).toBe(false);
+    expect(isRealFixture({ HomeTeam: 'Winner of QF1', AwayTeam: 'Winner of SF2' })).toBe(false);
+    expect(isRealFixture({ HomeTeam: 'Carlton', AwayTeam: 'Lowest-ranked WF Winner' })).toBe(false);
+  });
+
+  test('every shipped season file seeds exactly its club-v-club games', () => {
+    for (const year of [2025, 2026, 2027]) {
+      const file = require(`../public/afl-${year}.json`);
+      const real = file.filter(isRealFixture);
+      expect(real.length).toBeGreaterThan(190);
+      expect(real.every(f => f.RoundNumber <= 29)).toBe(true);
+    }
+    const next = require('../public/afl-2027.json').filter(isRealFixture);
+    expect(Math.max(...next.map(f => f.RoundNumber))).toBe(24);
   });
 });

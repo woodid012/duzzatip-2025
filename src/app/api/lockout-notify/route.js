@@ -422,20 +422,26 @@ async function saveTips(db, round, tips, user, fixtures = []) {
 // State is keyed by round for the default user (unchanged, so existing state
 // keeps working) and by round+user for anyone else — a run for another team
 // must not consume the default user's early/final slot, or vice versa.
+//
+// The record is PER SEASON: round numbers repeat every year, so a single
+// all-time document would read last season's "round 1 sent" as this season's
+// and silently skip every notification. 2026 keeps the original document id;
+// every other season gets its own.
+const NOTIFY_STATE_ID = YEAR === 2026 ? "lockout_notifier" : `lockout_notifier_${YEAR}`;
 function notifyKey(round, user) {
   return user === DEFAULT_USER ? String(round) : `${round}_u${user}`;
 }
 async function getNotifyState(db, round, user) {
   try {
-    const doc = await db.collection("notify_state").findOne({ _id: "lockout_notifier" });
+    const doc = await db.collection("notify_state").findOne({ _id: NOTIFY_STATE_ID });
     return doc?.rounds?.[notifyKey(round, user)] || null; // { early: bool, final: bool }
   } catch (_) { return null; }
 }
 async function markRoundNotified(db, round, sendType, user) {
   try {
     await db.collection("notify_state").updateOne(
-      { _id: "lockout_notifier" },
-      { $set: { [`rounds.${notifyKey(round, user)}.${sendType}`]: true, lastNotified: new Date() } },
+      { _id: NOTIFY_STATE_ID },
+      { $set: { [`rounds.${notifyKey(round, user)}.${sendType}`]: true, lastNotified: new Date(), year: YEAR } },
       { upsert: true }
     );
   } catch (_) {}

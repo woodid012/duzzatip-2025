@@ -149,18 +149,26 @@ function injNote(name) {
 // ===== State (already-notified rounds) =====
 // Tracks two sends per round: "early" (when teams come out, ~day before)
 // and "final" (1hr before lockout, after late team changes)
+//
+// The record belongs to ONE season (state.year). Round numbers repeat every
+// year, so last season's file would otherwise mark this season's rounds as
+// already sent — and its high finals rounds would push every new low round out
+// of the "last 5" trim. A file from another season (or an old file with no
+// year, which can only be 2026's) is discarded.
 function loadState() {
+  const fresh = () => ({ year: YEAR, rounds: {} });
   try {
     const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    if ((raw.year ?? 2026) !== YEAR) return fresh();
     // Migrate old format: { notified: [4] } → { rounds: { "4": { early: true } } }
     if (raw.notified && !raw.rounds) {
       const rounds = {};
       for (const r of raw.notified) rounds[r] = { early: true, final: true };
-      return { rounds };
+      return { year: YEAR, rounds };
     }
-    return raw.rounds ? raw : { rounds: {} };
+    return raw.rounds ? { ...raw, year: YEAR } : fresh();
   }
-  catch (_) { return { rounds: {} }; }
+  catch (_) { return fresh(); }
 }
 // The already-sent record is PER USER. Without this, a --user=7 run would burn
 // the round's "early" slot and silently skip your own Round N notification (or

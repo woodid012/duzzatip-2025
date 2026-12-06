@@ -1,6 +1,8 @@
 // The finals fixture sync is the path a finals score lands by, and the week's
 // dead certs and the next week's matchup wait on it — so a pull that fails
 // must be retried promptly, not sat out for the whole interval.
+const { CURRENT_YEAR: YEAR } = require('../src/app/lib/season');
+
 function load() {
   jest.resetModules();
   const claimStamp = jest.fn();
@@ -19,7 +21,7 @@ test('the cross-instance claim is held for far less than the instance interval',
   const { syncFinalsFixtures, claimStamp } = load();
   claimStamp.mockResolvedValue(true);
 
-  await syncFinalsFixtures({}, 2026);
+  await syncFinalsFixtures({}, YEAR);
 
   const [, ttl] = claimStamp.mock.calls[0];
   expect(ttl).toBeLessThanOrEqual(2 * 60 * 1000);
@@ -29,8 +31,8 @@ test('losing the claim does not spend this instance\'s interval', async () => {
   const { syncFinalsFixtures, claimStamp } = load();
   claimStamp.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
-  await syncFinalsFixtures({}, 2026);
-  await syncFinalsFixtures({}, 2026);
+  await syncFinalsFixtures({}, YEAR);
+  await syncFinalsFixtures({}, YEAR);
 
   expect(claimStamp).toHaveBeenCalledTimes(2);
   expect(global.fetch).toHaveBeenCalledTimes(1); // the second call got the claim and pulled
@@ -40,8 +42,8 @@ test('a failed pull is retried on the very next request', async () => {
   const { syncFinalsFixtures, claimStamp } = load();
   claimStamp.mockResolvedValue(true);
 
-  await syncFinalsFixtures({}, 2026);
-  await syncFinalsFixtures({}, 2026);
+  await syncFinalsFixtures({}, YEAR);
+  await syncFinalsFixtures({}, YEAR);
 
   expect(global.fetch).toHaveBeenCalledTimes(2);
 });
@@ -73,11 +75,14 @@ describe('what a sync pass writes', () => {
 
   function seasonDb(existingRows) {
     const writes = [];
+    const deletes = [];
     return {
       writes,
+      deletes,
       collection: () => ({
         find: () => ({ toArray: async () => existingRows }),
         bulkWrite: async (ops) => { writes.push(...ops); return {}; },
+        deleteMany: async (filter) => { deletes.push(filter); return {}; },
       }),
     };
   }
@@ -90,7 +95,7 @@ describe('what a sync pass writes', () => {
     global.fetch = aflFeed([match('Fremantle', 'Geelong Cats', { scores: [120, 98] })]);
     const db = seasonDb(stored);
 
-    await syncFinalsFixtures(db, 2026);
+    await syncFinalsFixtures(db, YEAR);
 
     const [op] = db.writes;
     expect(op.updateOne.update.$set).toMatchObject({ HomeTeamScore: 120, AwayTeamScore: 98 });
@@ -102,7 +107,7 @@ describe('what a sync pass writes', () => {
     global.fetch = aflFeed([match('Fremantle', 'Geelong Cats')]); // CONCLUDED, no score field
     const db = seasonDb(stored);
 
-    await syncFinalsFixtures(db, 2026);
+    await syncFinalsFixtures(db, YEAR);
 
     const [op] = db.writes;
     expect(op.updateOne.update.$set).not.toHaveProperty('HomeTeamScore');
@@ -116,10 +121,35 @@ describe('what a sync pass writes', () => {
     global.fetch = aflFeed([match('Hawthorn', 'Brisbane Lions', { status: 'LIVE' })]);
     const db = seasonDb(stored);
 
-    await syncFinalsFixtures(db, 2026);
+    await syncFinalsFixtures(db, YEAR);
 
     const [op] = db.writes;
     expect(op.updateOne.update.$set).not.toHaveProperty('HomeTeamScore');
     expect(op.updateOne.update.$setOnInsert).toMatchObject({ HomeTeamScore: null, AwayTeamScore: null, MatchNumber: 2702 });
+  });
+
+  test('placeholder rows are cleared once the real matchup is confirmed', async () => {
+    const { syncFinalsFixtures, claimStamp } = load();
+    claimStamp.mockResolvedValue(true);
+    global.fetch = aflFeed([match('Fremantle', 'Geelong Cats', { status: 'UPCOMING' })]);
+    const db = seasonDb([...stored, { HomeTeam: 'Winner of QF1', AwayTeam: 'Winner of SF2' }]);
+
+    await syncFinalsFixtures(db, YEAR);
+
+    expect(db.deletes).toEqual([
+      { year: YEAR, RoundNumber: 27, HomeTeam: 'Winner of QF1', AwayTeam: 'Winner of SF2' },
+    ]);
+  });
+
+  test('a past season is never synced from the current AFL feed', async () => {
+    const { syncFinalsFixtures, claimStamp } = load();
+    claimStamp.mockResolvedValue(true);
+    global.fetch = aflFeed([match('Fremantle', 'Geelong Cats', { scores: [1, 2] })]);
+    const db = seasonDb(stored);
+
+    await syncFinalsFixtures(db, YEAR - 1);
+
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(db.writes).toEqual([]);
   });
 });

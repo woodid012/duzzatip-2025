@@ -1,4 +1,5 @@
 import { connectToDatabase } from './mongodb';
+import { isViewableSeason } from '@/app/lib/season';
 import { CURRENT_YEAR } from './constants';
 
 export const createApiHandler = (handler) => async (request) => {
@@ -21,7 +22,8 @@ export const getCollectionForYear = (db, collectionName, year) => {
 
 export const parseYearParam = (searchParams) => {
   const year = parseInt(searchParams.get('year'));
-  return year && year >= 2020 && year <= 2100 ? year : CURRENT_YEAR;
+  // Only seasons that exist: FIRST_SEASON..current (no `<future year>_…` collections).
+  return isViewableSeason(year) ? year : CURRENT_YEAR;
 };
 
 export const blockWritesForPastYear = (year) => {

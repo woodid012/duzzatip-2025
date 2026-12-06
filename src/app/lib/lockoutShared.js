@@ -382,7 +382,16 @@ function buildTipSuggestions(roundFixtures, squiggleTips, sportsbetOdds) {
   return tips;
 }
 
+// A fixture row with two real clubs. The season file from fixturedownload.com
+// also lists the AFL finals as placeholders ("1st" v "4th", "Winner of QF1");
+// those are not fixtures yet and must never be seeded — the Duzza Finals sync
+// adds the real matchups from the AFL API as they are confirmed.
+function isRealFixture(f) {
+  return Boolean(f && findTeamSlug(f.HomeTeam) && findTeamSlug(f.AwayTeam));
+}
+
 module.exports = {
+  isRealFixture,
   AFL_COMP_SEASON_ID,
   TEAM_ALIASES,
   SQUIGGLE_TEAMS,

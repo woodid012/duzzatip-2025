@@ -20,7 +20,7 @@ require("dotenv").config({ path: ".env.local" });
 const fs = require("fs");
 const path = require("path");
 const season = require("./src/app/lib/season");
-const { findTeamSlug, aflTeamNameToSlug, getAFLToken, aflMatchesUrl } = require("./src/app/lib/lockoutShared");
+const { findTeamSlug, isRealFixture, aflTeamNameToSlug, getAFLToken, aflMatchesUrl } = require("./src/app/lib/lockoutShared");
 const { teamByeRounds } = require("./src/app/lib/draftData");
 const { STATIC_INJURIES_YEAR } = require("./src/app/lib/injuriesStatic");
 
@@ -88,7 +88,9 @@ function checkFixtures() {
   else fail(`Home-and-away season ends at Round ${lastHa}, but the app assumes Round ${MAIN_SEASON_FINAL_ROUND}`,
     "Review MAIN_SEASON_FINAL_ROUND (constants.js), the 22–24 finals rounds (finals_utils.js) and FINALS_ROUNDS — see SEASON_ROLLOVER.md");
   const missingFinals = AFL_FINALS_ROUNDS.filter(r => !rounds.includes(r));
-  if (missingFinals.length === 0) ok(`AFL finals rounds ${AFL_FINALS_ROUNDS[0]}–${AFL_FINALS_ROUNDS[AFL_FINALS_ROUNDS.length - 1]} are in the file (Duzza Finals uses ${DUZZA_FINALS_ROUNDS[0]}–${DUZZA_FINALS_ROUNDS[DUZZA_FINALS_ROUNDS.length - 1]})`);
+  const placeholderRows = fixtures.filter(f => !isRealFixture(f)).length;
+  if (missingFinals.length === 0 && placeholderRows > 0) info(`AFL finals rounds ${AFL_FINALS_ROUNDS[0]}–${AFL_FINALS_ROUNDS[AFL_FINALS_ROUNDS.length - 1]} are placeholders for now (${placeholderRows} rows like "1st v 4th") — the app ignores them and syncs the real matchups from the AFL API in September`);
+  else if (missingFinals.length === 0) ok(`AFL finals rounds ${AFL_FINALS_ROUNDS[0]}–${AFL_FINALS_ROUNDS[AFL_FINALS_ROUNDS.length - 1]} are in the file (Duzza Finals uses ${DUZZA_FINALS_ROUNDS[0]}–${DUZZA_FINALS_ROUNDS[DUZZA_FINALS_ROUNDS.length - 1]})`);
   else warn(`AFL finals rounds ${missingFinals.join(", ")} are not in the file yet`, "They are synced from the AFL API in September; re-check then");
 
   // Every club name must resolve, or lockouts/tips silently skip that club.
@@ -230,8 +232,16 @@ async function checkMongo(fixtures) {
 
     const fx = await count(`${YEAR}_fixtures`);
     if (fx === 0) info(`${YEAR}_fixtures is empty — the app seeds it from public/afl-${YEAR}.json on first load`);
-    else if (fixtures && fx !== fixtures.length) warn(`${YEAR}_fixtures has ${fx} docs but the JSON file has ${fixtures.length}`, `Drop ${YEAR}_fixtures to let the app re-seed it from the file`);
-    else ok(`${YEAR}_fixtures: ${fx} fixtures`);
+    else {
+      // Compare the home-and-away rounds only: finals rows are synced into
+      // Mongo from the AFL API and legitimately differ from the file.
+      const fxHa = await count(`${YEAR}_fixtures`, { RoundNumber: { $lte: MAIN_SEASON_FINAL_ROUND } });
+      const fileHa = fixtures ? fixtures.filter(f => Number(f.RoundNumber) <= MAIN_SEASON_FINAL_ROUND && isRealFixture(f)).length : null;
+      if (fileHa !== null && fxHa !== fileHa) warn(`${YEAR}_fixtures has ${fxHa} home-and-away fixtures but the JSON file has ${fileHa}`, `Before Round 1 (no tips or finals rows yet) it is safe to drop ${YEAR}_fixtures and let the app re-seed it; mid-season, fix the odd rows by hand instead`);
+      else ok(`${YEAR}_fixtures: ${fx} fixtures`);
+      const stale = (await db.collection(`${YEAR}_fixtures`).find({}, { projection: { HomeTeam: 1, AwayTeam: 1, _id: 0 } }).toArray()).filter(f => !isRealFixture(f)).length;
+      if (stale > 0) warn(`${YEAR}_fixtures holds ${stale} placeholder finals row(s) ("1st v 4th")`, `Delete them (rows whose teams are not clubs) — the finals sync also clears each one once the AFL confirms that round`);
+    }
 
     const picks = await count(`${YEAR}_draft_picks`, { Active: 1 });
     const total = LEAGUE_SIZE * SQUAD_SIZE;

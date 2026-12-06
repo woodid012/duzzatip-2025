@@ -1,7 +1,8 @@
 // Ring-fenced finals-fixture sync for Duzza Finals.
 //
 // The season pipeline never INSERTS fixtures: `${year}_fixtures` is seeded
-// once from public/afl-{year}.json (which ends at round 24) and every refresh
+// once from public/afl-{year}.json (club-v-club rows only — the file's finals
+// placeholders are skipped, so in effect it ends at round 24) and every refresh
 // path only updates existing rows. Finals rounds (25-29: wildcard through the
 // Grand Final) therefore have to be pulled in here — confirmed matchups are
 // upserted as they firm up (wildcard winners resolve placeholder slots), and
@@ -13,6 +14,7 @@
 import { DUZZA_FINALS_ABBREV_TO_FULL } from './duzzaFinals';
 import { claimStamp } from './sharedCache';
 import { getAFLToken, aflMatchesUrl } from './lockoutShared';
+import { CURRENT_YEAR } from './season';
 
 const SYNC_ROUNDS = [25, 26, 27, 28, 29]; // wildcard + the four finals weeks
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
@@ -133,6 +135,19 @@ async function runSync(seasonDb, year) {
     }
 
     if (ops.length > 0) await collection.bulkWrite(ops, { ordered: true });
+
+    // Once the AFL has confirmed a matchup for the round, any placeholder row
+    // still stored for it ("1st" v "4th", "Winner of QF1" — seeded from an old
+    // season file) is dead weight that would stop the round ever reading as
+    // fully scored. Clear them; never touches a row between two real clubs.
+    if (ops.length > 0) {
+      const placeholders = existingRows.filter(
+        (r) => !toCanonicalClub(r.HomeTeam) || !toCanonicalClub(r.AwayTeam)
+      );
+      for (const r of placeholders) {
+        await collection.deleteMany?.({ year, RoundNumber: round, HomeTeam: r.HomeTeam, AwayTeam: r.AwayTeam });
+      }
+    }
   }
 }
 
@@ -147,6 +162,10 @@ async function runSync(seasonDb, year) {
 const SYNC_CLAIM_MS = 90 * 1000;
 
 export async function syncFinalsFixtures(seasonDb, year) {
+  // The AFL feed this pulls is always the CURRENT season's. Asked about a past
+  // season (the Past Seasons browser), it would write this year's finals into
+  // that year's fixtures — so past seasons are simply left as they finished.
+  if (Number(year) !== CURRENT_YEAR) return;
   if (Date.now() - lastSyncAt < SYNC_INTERVAL_MS) return;
   if (syncInFlight) {
     await syncInFlight.catch(() => {});

@@ -24,6 +24,12 @@ pages, API routes, CLI scripts, GitHub workflows — reads it from there.
   so a new year simply starts on empty collections. Nothing is migrated and
   nothing from last season is touched.
 - Last season becomes read-only and appears under **Past Seasons** by itself.
+- **Redeploy once on 1 January** (any push, or "Redeploy" in Vercel). Dynamic
+  pages and every API route switch by themselves, but the few statically
+  prerendered bits (page titles, the app manifest) keep the year they were
+  built with until the next deploy.
+- A `--year` that can't be used (`--year 2027` with a space, `--year=2024`)
+  stops the script with an error rather than quietly running on this season.
 
 ### Overriding the year
 
@@ -55,9 +61,14 @@ flags this as blocking.
 ### 2. Fixtures — nothing to do
 
 `public/afl-<year>.json` is downloaded and kept correct by the **Update AFL
-Fixtures** workflow, which follows the season automatically. The app seeds
-`<year>_fixtures` in MongoDB from that file on first load and then self-heals
-kickoff times from the AFL API.
+Fixtures** workflow, which follows the season automatically — and from October
+it also fetches **next** season's file, so it is already deployed when the app
+rolls over. The app seeds `<year>_fixtures` in MongoDB from that file on first
+load and then self-heals kickoff times from the AFL API.
+
+The file also lists the AFL finals as placeholders ("1st v 4th", "Winner of
+QF1"). Those are never seeded: the Duzza Finals sync inserts the real matchups
+from the AFL API in September (and clears any placeholder row it finds).
 
 To fetch a season's file by hand (e.g. before New Year):
 

@@ -9,7 +9,7 @@ import { connectToDatabase } from '@/app/lib/mongodb';
 import { refreshGameResultsForRound, refreshStaleConcludedStats } from '@/app/lib/refreshGameResults';
 import path from 'path';
 import fs from 'fs/promises';
-import { getAFLToken, aflMatchesUrl, aflRoundOffset } from '@/app/lib/lockoutShared';
+import { getAFLToken, aflMatchesUrl, aflRoundOffset, isRealFixture } from '@/app/lib/lockoutShared';
 import { hasOpeningRound } from '@/app/lib/season';
 
 // Per-year cache
@@ -614,7 +614,11 @@ async function fetchFreshFixtures(year, now) {
     const fixturesPath = path.join(process.cwd(), 'public', `afl-${year}.json`);
     try {
       const raw = await fs.readFile(fixturesPath, 'utf8');
-      const seed = JSON.parse(raw).map(f => ({ ...f, year }));
+      // Placeholder finals rows ("1st" v "4th") stay out: left in, they sit
+      // beside the real matchups the finals sync inserts and a finals round
+      // never reads as fully scored.
+      const seed = JSON.parse(raw).filter(isRealFixture).map(f => ({ ...f, year }));
+      if (seed.length === 0) throw new Error('no usable fixtures in the file');
       await collection.insertMany(seed);
       console.log(`Seeded ${seed.length} fixtures for ${year} into MongoDB`);
     } catch (err) {
