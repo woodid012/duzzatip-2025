@@ -1,21 +1,34 @@
+#!/usr/bin/env node
 /**
- * LEGACY — a one-off analysis for the 2026 draft. It reads hand-downloaded
- * 2024/2025 CSV/XLSX files that are not all in the repo, and is NOT
- * season-aware. For any season use `npm run draft` (draft-assistant.js), which
- * reads everything it needs from MongoDB and the fixture file.
+ * DuzzaTip Snake Draft Simulator (any season — see src/app/lib/season.js)
+ * Run: npm run draft:simulate            (or: node simulate-draft.js)
+ *      npm run draft:simulate -- --year=2027
  *
- * DuzzaTip 2026 Snake Draft Simulator - Blended 2024+2025 Scoring
- * Draft order: [6, 4, 7, 8, 1, 3, 2, 5]
+ * Simulates the whole 18-round snake draft: MY_USER picks with a
+ * position-filling strategy, everyone else takes the best player left by
+ * normalised position score. Prints the plan and writes it to the
+ * "DT-My Draft Plan" sheet of ./public/draft-guide-<year>.xlsx (the workbook is
+ * created if it is not there; other sheets in it are left alone).
  *
- * Blending strategy:
- *   - Default: 60% 2025, 40% 2024
- *   - If 2025 games < 10 but 2024 games > 10: 40% 2025, 60% 2024
- *   - Flags: BOUNCE BACK (2024 >> 2025), INJURY RISK (2025 << 2024)
+ * Nothing to edit for a new year. Reads from MongoDB (afl_database):
+ *   <year-1>_game_results, <year-2>_game_results   stats (blended)
+ *   <year>_players                                 the draftable pool
+ *   <year-1>_final_standings                       the draft order
+ *
+ * Blending (src/app/lib/draftData.js buildDraftPlayers):
+ *   - Default: 60% last season, 40% the season before
+ *   - Thin last season (<10 games) but a full prior one (>10): 40% / 60%
+ *   - Flags: BOUNCE BACK (prior season much better), INJURY RISK (last season
+ *     much better, on few games — may regress)
  */
 
-const XLSX = require("xlsx");
 const fs = require("fs");
-const Papa = require("papaparse");
+const path = require("path");
+const XLSX = require("xlsx");
+const { CURRENT_YEAR } = require("./src/app/lib/season");
+const {
+  gamesByPlayer, buildDraftPlayers, draftOrderFromStandings, snakePicks, upsertSheet,
+} = require("./src/app/lib/draftData");
 
 const POSITIONS = {
   "Full Forward": (s) => s.goals * 9 + s.behinds,
@@ -46,183 +59,51 @@ const POS_CAPS = {
   "Ruck": 3
 };
 
-// ===== Parse 2025 data (per-game from round-by-round CSV) =====
-const csvRaw = fs.readFileSync("./afl-stats-1771399552485.csv", "utf8");
-const parsed = Papa.parse(csvRaw.split("\n").slice(3).join("\n"), { header: true, skipEmptyLines: true });
-
-const playerGames2025 = {};
-for (const row of parsed.data) {
-  if (!row.player || !row.team) continue;
-  const name = row.player.trim();
-  const round = parseInt(row.round);
-  const tog = parseFloat(row.tog) || 0;
-  if (round < 1 || tog < 50) continue;
-  if (!playerGames2025[name]) playerGames2025[name] = { team: row.team.trim(), games: [] };
-  playerGames2025[name].games.push({
-    kicks: parseInt(row.kicks) || 0, handballs: parseInt(row.handballs) || 0,
-    marks: parseInt(row.marks) || 0, tackles: parseInt(row.tackles) || 0,
-    hitouts: parseInt(row.hitouts) || 0, goals: parseInt(row.goals) || 0,
-    behinds: parseInt(row.behinds) || 0,
-  });
-}
-
-// ===== Parse 2024 data (season totals - convert to per-game) =====
-const csv2024Raw = fs.readFileSync("./afltables-2024.csv", "utf8");
-const parsed2024 = Papa.parse(csv2024Raw, { header: true, skipEmptyLines: true });
-
-const playerStats2024 = {};
-for (const row of parsed2024.data) {
-  if (!row.player) continue;
-  const name = row.player.trim();
-  const games = parseInt(row.games) || 0;
-  if (games < 1) continue;
-  playerStats2024[name] = {
-    games,
-    kicks: (parseInt(row.kicks) || 0) / games,
-    handballs: (parseInt(row.handballs) || 0) / games,
-    marks: (parseInt(row.marks) || 0) / games,
-    tackles: (parseInt(row.tackles) || 0) / games,
-    hitouts: (parseInt(row.hitouts) || 0) / games,
-    goals: (parseInt(row.goals) || 0) / games,
-    behinds: (parseInt(row.behinds) || 0) / games,
-  };
-}
-
-// ===== Load 2026 upload list =====
-const p2026 = Papa.parse(fs.readFileSync("./python/upload_list_2026.csv", "utf8"), { header: true, skipEmptyLines: true });
-const available2026 = new Map();
-for (const row of p2026.data) if (row.player && row.team) available2026.set(row.player.trim(), row.team.trim());
-
-// ===== Build blended player DB =====
-const players = [];
-const flagsMap = {};
-const allNames = new Set([...Object.keys(playerGames2025), ...Object.keys(playerStats2024)]);
-
-for (const name of allNames) {
-  const team2026 = available2026.get(name);
-  if (!team2026) continue;
-
-  const data2025 = playerGames2025[name];
-  const data2024 = playerStats2024[name];
-  const n2025 = data2025 ? data2025.games.length : 0;
-  const n2024 = data2024 ? data2024.games : 0;
-
-  if (n2025 < 3 && n2024 < 3) continue;
-
-  // Calculate 2025 per-game averages
-  let avg2025 = null;
-  if (n2025 >= 3) {
-    const n = n2025;
-    avg2025 = {
-      kicks: data2025.games.reduce((a, g) => a + g.kicks, 0) / n,
-      handballs: data2025.games.reduce((a, g) => a + g.handballs, 0) / n,
-      marks: data2025.games.reduce((a, g) => a + g.marks, 0) / n,
-      tackles: data2025.games.reduce((a, g) => a + g.tackles, 0) / n,
-      hitouts: data2025.games.reduce((a, g) => a + g.hitouts, 0) / n,
-      goals: data2025.games.reduce((a, g) => a + g.goals, 0) / n,
-      behinds: data2025.games.reduce((a, g) => a + g.behinds, 0) / n,
-    };
-  }
-
-  // Determine blending weights
-  let w2025, w2024;
-  if (avg2025 && data2024) {
-    if (n2025 < 10 && n2024 > 10) {
-      w2025 = 0.4; w2024 = 0.6;
-    } else {
-      w2025 = 0.6; w2024 = 0.4;
-    }
-  } else if (avg2025) {
-    w2025 = 1.0; w2024 = 0.0;
-  } else {
-    w2025 = 0.0; w2024 = 1.0;
-  }
-
-  // Blend per-game stats
-  const blended = {};
-  const statKeys = ["kicks", "handballs", "marks", "tackles", "hitouts", "goals", "behinds"];
-  for (const key of statKeys) {
-    const v2025 = avg2025 ? avg2025[key] : 0;
-    const v2024 = data2024 ? data2024[key] : 0;
-    blended[key] = v2025 * w2025 + v2024 * w2024;
-  }
-
-  // Calculate position scores from blended stats
-  const posScores = {};
-  let bestPos = "", bestAvg = 0;
-  for (const [posName, formula] of Object.entries(POSITIONS)) {
-    const avg = formula(blended);
-    posScores[posName] = Math.round(avg * 10) / 10;
-    if (avg > bestAvg) { bestAvg = avg; bestPos = posName; }
-  }
-
-  // Flag detection
-  let flag = "";
-  if (avg2025 && data2024 && n2025 >= 5 && n2024 >= 5) {
-    const best2024 = Math.max(...Object.values(POSITIONS).map(f => f(data2024)));
-    const best2025 = Math.max(...Object.values(POSITIONS).map(f => f(avg2025)));
-    if (best2024 > best2025 * 1.25 && best2024 > 20) flag = "BOUNCE BACK";
-    else if (best2025 > best2024 * 1.25 && n2025 < 15) flag = "INJURY RISK";
-  }
-  if (flag) flagsMap[name] = flag;
-
-  players.push({
-    name, team: team2026,
-    games: n2025 || n2024,
-    games2025: n2025, games2024: n2024,
-    posScores, bestPos,
-    bestAvg: Math.round(bestAvg * 10) / 10,
-    blend: w2025 > 0 && w2024 > 0 ? w2025 + "/" + w2024 : (w2025 > 0 ? "2025 only" : "2024 only"),
-    flag: flag || "",
-  });
-}
-
-// Print flag summary
-const bounceBack = Object.entries(flagsMap).filter(([,f]) => f === "BOUNCE BACK");
-const injuryRisk = Object.entries(flagsMap).filter(([,f]) => f === "INJURY RISK");
-console.log("=== PLAYER FLAGS ===");
-console.log("\nBOUNCE BACK candidates (2024 significantly better than 2025):");
-bounceBack.forEach(([name]) => {
-  const p = players.find(x => x.name === name);
-  console.log("  " + name.padEnd(28) + " 2025:" + p.games2025 + "g  2024:" + p.games2024 + "g  blend:" + p.blend);
-});
-console.log("\nINJURY RISK (fewer 2025 games, may regress):");
-injuryRisk.forEach(([name]) => {
-  const p = players.find(x => x.name === name);
-  console.log("  " + name.padEnd(28) + " 2025:" + p.games2025 + "g  2024:" + p.games2024 + "g  blend:" + p.blend);
-});
-console.log("");
-// Composite ranking (how others draft)
-for (const posName of POS_LIST) {
-  const max = Math.max(...players.map(p => p.posScores[posName]));
-  const min = Math.min(...players.map(p => p.posScores[posName]));
-  for (const p of players) {
-    if (!p.normScores) p.normScores = {};
-    p.normScores[posName] = max > min ? ((p.posScores[posName] - min) / (max - min)) * 100 : 50;
-  }
-}
-for (const p of players) p.compositeValue = Math.max(...Object.values(p.normScores));
-
-// ===== Draft picks =====
-const DRAFT_ORDER = [6, 4, 7, 8, 1, 3, 2, 5];
 const MY_USER = 4;
-const allPicks = [];
-for (let round = 1; round <= 18; round++) {
-  const order = round % 2 === 1 ? [...DRAFT_ORDER] : [...DRAFT_ORDER].reverse();
-  order.forEach(userId => allPicks.push({ pick: allPicks.length + 1, round, userId }));
+// Fallback draft order (spoon first). The real one is read from
+// `<year-1>_final_standings` — saved from the ladder page's "Save Draft Order"
+// button.
+const FALLBACK_DRAFT_ORDER = [6, 4, 7, 8, 1, 3, 2, 5];
+const SHEET_NAME = "DT-My Draft Plan";
+
+const outputFile = (year) => path.join(__dirname, "public", `draft-guide-${year}.xlsx`);
+
+// ===== Build the blended player DB (pure) =====
+// lastRows / priorRows: `<year>_game_results` docs; playerDocs: `<year>_players`
+// docs { player_name, team_name }.
+function buildPlayers({ lastRows, priorRows, playerDocs, lastYear, priorYear }) {
+  const available = new Map();
+  for (const d of playerDocs || []) {
+    if (d.player_name && d.team_name) available.set(d.player_name.trim(), d.team_name.trim());
+  }
+  const players = buildDraftPlayers({
+    lastGames: gamesByPlayer(lastRows),
+    priorGames: gamesByPlayer(priorRows),
+    available,
+    positions: POSITIONS,
+    lastYear,
+    priorYear,
+  });
+
+  // Composite ranking (how the others draft): each position score normalised
+  // to 0–100 across the pool, a player's value being their best one.
+  for (const posName of POS_LIST) {
+    const max = Math.max(...players.map(p => p.posScores[posName]));
+    const min = Math.min(...players.map(p => p.posScores[posName]));
+    for (const p of players) {
+      if (!p.normScores) p.normScores = {};
+      p.normScores[posName] = max > min ? ((p.posScores[posName] - min) / (max - min)) * 100 : 50;
+    }
+  }
+  for (const p of players) {
+    p.compositeValue = Math.max(...Object.values(p.normScores));
+    p.games = p.gamesLast || p.gamesPrior;
+  }
+  return players;
 }
-const myPickNums = allPicks.filter(p => p.userId === MY_USER).map(p => p.pick);
 
-console.log("Your picks: " + myPickNums.join(", "));
-console.log("");
-
-// ===== Smart Draft Simulation =====
-const drafted = new Set();
-const myDraftLog = [];
-const myPosCounts = {};
-POS_LIST.forEach(p => myPosCounts[p] = 0);
-
-function pickForMyTeam(availPlayers, pickIdx) {
+// ===== Smart pick for my team =====
+function pickForMyTeam(availPlayers, pickIdx, myPosCounts) {
   let bestChoice = null;
   let bestScore = -Infinity;
   const unfilledPositions = POS_LIST.filter(p => myPosCounts[p] === 0);
@@ -266,225 +147,321 @@ function pickForMyTeam(availPlayers, pickIdx) {
   return bestChoice;
 }
 
-// Run the draft
-for (const pick of allPicks) {
-  const available = players.filter(p => !drafted.has(p.name));
-  if (pick.userId === MY_USER) {
-    const choice = pickForMyTeam(available, myDraftLog.length);
-    if (choice) {
-      drafted.add(choice.player.name);
-      myPosCounts[choice.pos]++;
-      myDraftLog.push({
-        pick: pick.pick, round: pick.round,
-        player: choice.player.name, team: choice.player.team,
-        pos: choice.pos, posScore: choice.player.posScores[choice.pos],
-        games: choice.player.games,
-        games2025: choice.player.games2025,
-        games2024: choice.player.games2024,
-        blend: choice.player.blend,
-        flag: choice.player.flag,
-        allScores: { ...choice.player.posScores },
-      });
+const byComposite = (a, b) => b.compositeValue - a.compositeValue;
+
+// ===== Simulate the draft (pure) =====
+function simulateDraft(players, draftOrder, myUser = MY_USER) {
+  const allPicks = snakePicks(draftOrder, 18);
+  const myPickNums = allPicks.filter(p => p.userId === myUser).map(p => p.pick);
+
+  const drafted = new Set();
+  const myDraftLog = [];
+  const myPosCounts = {};
+  POS_LIST.forEach(p => myPosCounts[p] = 0);
+
+  for (const pick of allPicks) {
+    const available = players.filter(p => !drafted.has(p.name));
+    if (pick.userId === myUser) {
+      const choice = pickForMyTeam(available, myDraftLog.length, myPosCounts);
+      if (choice) {
+        drafted.add(choice.player.name);
+        myPosCounts[choice.pos]++;
+        myDraftLog.push({
+          pick: pick.pick, round: pick.round,
+          player: choice.player.name, team: choice.player.team,
+          pos: choice.pos, posScore: choice.player.posScores[choice.pos],
+          games: choice.player.games,
+          gamesLast: choice.player.gamesLast,
+          gamesPrior: choice.player.gamesPrior,
+          blend: choice.player.blend,
+          flag: choice.player.flag,
+          allScores: { ...choice.player.posScores },
+        });
+      }
+    } else {
+      const best = available.sort(byComposite)[0];
+      if (best) drafted.add(best.name);
     }
-  } else {
-    const best = available.sort((a, b) => b.compositeValue - a.compositeValue)[0];
-    if (best) drafted.add(best.name);
   }
-}
 
-// ===== Output =====
-console.log("=== YOUR OPTIMAL 18-PLAYER DRAFT (Blended 2024+2025) ===\n");
-console.log("Pick | Rd | Player                    | Team | Position       | Score | Blend    | Flag          | All Position Scores");
-console.log("-".repeat(160));
-
-myDraftLog.forEach((d, i) => {
-  const allStr = POS_LIST.map(p => POS_SHORT[p] + ":" + d.allScores[p]).join("  ");
-  const phase = i < 6 ? "STARTER" : i < 9 ? "CORE" : i < 14 ? "DEPTH" : "SQUAD";
-  console.log(
-    String(d.pick).padStart(4) + " | " + String(d.round).padStart(2) + " | " +
-    d.player.padEnd(25) + " | " + d.team.padEnd(4) + " | " +
-    d.pos.padEnd(14) + " | " + String(d.posScore).padStart(5) + " | " +
-    d.blend.padEnd(8) + " | " + (d.flag || "-").padEnd(13) + " | " + allStr + "  " + phase
-  );
-});
-
-// Position summary
-console.log("\n=== POSITION COVERAGE ===");
-for (const posName of POS_LIST) {
-  const posPlayers = myDraftLog.filter(d => d.pos === posName);
-  console.log("\n  " + posName + " (" + posPlayers.length + " players):");
-  posPlayers.forEach(d => {
-    const flagStr = d.flag ? " [" + d.flag + "]" : "";
-    console.log("    " + d.player.padEnd(25) + " " + d.posScore + " avg (25g:" + d.games2025 + " 24g:" + d.games2024 + ")" + flagStr);
-  });
-}
-
-// ===== Optimal Starting Lineup =====
-console.log("\n=== OPTIMAL STARTING LINEUP ===\n");
-const lineup = {};
-const used = new Set();
-
-for (let pass = 0; pass < 6; pass++) {
-  for (const posName of POS_LIST) {
-    if (lineup[posName]) continue;
-    const candidates = myDraftLog
-      .filter(d => !used.has(d.player))
-      .sort((a, b) => b.allScores[posName] - a.allScores[posName]);
-    if (candidates.length > 0) {
-      const cand = candidates[0];
-      const otherUnfilled = POS_LIST.filter(p => p !== posName && !lineup[p]);
-      const betterElsewhere = otherUnfilled.some(p => cand.allScores[p] > cand.allScores[posName]);
-      if (!betterElsewhere || pass >= 3) {
-        lineup[posName] = cand;
-        used.add(cand.player);
+  // Optimal starting lineup
+  const lineup = {};
+  const used = new Set();
+  for (let pass = 0; pass < 6; pass++) {
+    for (const posName of POS_LIST) {
+      if (lineup[posName]) continue;
+      const candidates = myDraftLog
+        .filter(d => !used.has(d.player))
+        .sort((a, b) => b.allScores[posName] - a.allScores[posName]);
+      if (candidates.length > 0) {
+        const cand = candidates[0];
+        const otherUnfilled = POS_LIST.filter(p => p !== posName && !lineup[p]);
+        const betterElsewhere = otherUnfilled.some(p => cand.allScores[p] > cand.allScores[posName]);
+        if (!betterElsewhere || pass >= 3) {
+          lineup[posName] = cand;
+          used.add(cand.player);
+        }
       }
     }
   }
+  const remaining = myDraftLog.filter(d => !used.has(d.player));
+  let totalLineupScore = 0;
+  for (const posName of POS_LIST) if (lineup[posName]) totalLineupScore += lineup[posName].allScores[posName];
+  if (remaining.length > 0) totalLineupScore += remaining[0].posScore * 0.3;
+
+  return { draftOrder, myUser, allPicks, myPickNums, myDraftLog, lineup, remaining, totalLineupScore };
 }
 
-let totalLineupScore = 0;
-for (const posName of POS_LIST) {
-  const p = lineup[posName];
-  if (p) {
-    const score = p.allScores[posName];
-    totalLineupScore += score;
-    const flagStr = p.flag ? " [" + p.flag + "]" : "";
-    console.log("  " + posName.padEnd(14) + ": " + p.player.padEnd(25) + " -> " + score + " pts/game" + flagStr);
+// The board as it is expected to fall for the first `count` picks: my picks
+// from the plan, everyone else the best composite player left.
+function expectedBoard(players, sim, count) {
+  const out = [];
+  const gone = new Set();
+  for (const pick of sim.allPicks.slice(0, count)) {
+    const avail = players.filter(p => !gone.has(p.name)).sort(byComposite);
+    if (pick.userId === sim.myUser) {
+      const d = sim.myDraftLog.find(x => x.pick === pick.pick);
+      if (d) { gone.add(d.player); out.push({ ...pick, mine: true, player: d.player, pos: d.pos, score: d.posScore }); }
+    } else if (avail[0]) {
+      gone.add(avail[0].name);
+      out.push({ ...pick, mine: false, player: avail[0].name, pos: avail[0].bestPos, score: avail[0].bestAvg });
+    }
+  }
+  return out;
+}
+
+// ===== Sheet rows (pure) =====
+function buildPlanSheetRows(players, sim, { year, lastYear, priorYear }) {
+  const { myDraftLog, lineup, remaining } = sim;
+  const sheetData = [
+    [`DUZZATIP ${year} SNAKE DRAFT - BLENDED ${priorYear}+${lastYear} SCORING`],
+    ["Draft Order: [" + sim.draftOrder.join(", ") + "]"],
+    ["Your picks: " + sim.myPickNums.join(", ")],
+    [`Blending: 60/40 (${lastYear}/${priorYear}) default, 40/60 for low-sample ${lastYear}`],
+    [""],
+    ["DRAFT PLAN"],
+    ["Pick#", "Round", "Player", "Team", "Target Position", "DT Score", `${lastYear} Games`, `${priorYear} Games`, "Blend", "Flag",
+     "FF", "MID", "OFF", "TF", "TAK", "RUC", "Phase"]
+  ];
+
+  myDraftLog.forEach((d, i) => {
+    const phase = i < 6 ? "Elite Starter" : i < 9 ? "Core Team" : i < 14 ? "Depth" : "Squad";
+    sheetData.push([
+      d.pick, d.round, d.player, d.team, d.pos, d.posScore, d.gamesLast, d.gamesPrior, d.blend, d.flag,
+      d.allScores["Full Forward"], d.allScores["Midfielder"],
+      d.allScores["Offensive"], d.allScores["Tall Forward"],
+      d.allScores["Tackler"], d.allScores["Ruck"], phase
+    ]);
+  });
+
+  sheetData.push([""], ["STARTING LINEUP"]);
+  sheetData.push(["Position", "Player", "DT Score", "Flag"]);
+  for (const posName of POS_LIST) {
+    const p = lineup[posName];
+    if (p) sheetData.push([posName, p.player, p.allScores[posName], p.flag]);
+  }
+  if (remaining.length > 0) sheetData.push(["Bench", remaining[0].player, remaining[0].posScore]);
+  if (remaining.length > 1) sheetData.push(["Reserve A", remaining[1].player, "FF/TF/RUC cover"]);
+  if (remaining.length > 2) sheetData.push(["Reserve B", remaining[2].player, "OFF/MID/TAK cover"]);
+
+  // Expected board
+  sheetData.push([""], ["EXPECTED PICKS BY OTHERS (first 4 rounds)"]);
+  sheetData.push(["Pick#", "Round", "User", "Player", "Position", "Score"]);
+  for (const b of expectedBoard(players, sim, 32)) {
+    sheetData.push([b.pick, b.round, b.mine ? "YOU" : "User " + b.userId, b.player, b.pos, b.score]);
+  }
+
+  // Alternatives
+  sheetData.push([""], ["ALTERNATIVES (if target taken)"]);
+  sheetData.push(["Your Pick#", "Primary", "Pos", "Score", "Alt 1", "Pos", "Score", "Alt 2", "Pos", "Score", "Alt 3", "Pos", "Score"]);
+  const gone = new Set();
+  for (const pick of sim.allPicks) {
+    const avail = players.filter(p => !gone.has(p.name));
+    if (pick.userId === sim.myUser) {
+      const d = myDraftLog.find(x => x.pick === pick.pick);
+      if (d) {
+        const alts = avail
+          .filter(p => p.name !== d.player)
+          .sort((a, b) => b.posScores[d.pos] - a.posScores[d.pos])
+          .slice(0, 3);
+        sheetData.push([
+          d.pick, d.player, d.pos, d.posScore,
+          alts[0]?.name || "", alts[0]?.bestPos || "", alts[0]?.posScores[d.pos] || "",
+          alts[1]?.name || "", alts[1]?.bestPos || "", alts[1]?.posScores[d.pos] || "",
+          alts[2]?.name || "", alts[2]?.bestPos || "", alts[2]?.posScores[d.pos] || ""
+        ]);
+        gone.add(d.player);
+      }
+    } else {
+      const best = avail.sort(byComposite)[0];
+      if (best) gone.add(best.name);
+    }
+  }
+
+  // Flagged players
+  sheetData.push([""], ["FLAGGED PLAYERS"]);
+  sheetData.push(["Player", "Team", "Flag", `${lastYear} Games`, `${priorYear} Games`, "Blend", "Best Position", "Best Score"]);
+  players.filter(p => p.flag).sort((a, b) => b.bestAvg - a.bestAvg).forEach(p => {
+    sheetData.push([p.name, p.team, p.flag, p.gamesLast, p.gamesPrior, p.blend, p.bestPos, p.bestAvg]);
+  });
+
+  return sheetData;
+}
+
+// Add (or replace) the plan sheet in a workbook object. Hidden when the
+// workbook has other sheets, as it always was next to the shared draft board.
+function addPlanSheet(wb, sheetData) {
+  const ws = XLSX.utils.aoa_to_sheet(sheetData);
+  ws["!cols"] = [
+    { wch: 8 }, { wch: 6 }, { wch: 25 }, { wch: 6 }, { wch: 16 }, { wch: 9 }, { wch: 10 }, { wch: 10 },
+    { wch: 10 }, { wch: 14 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 14 }
+  ];
+  return upsertSheet(wb, SHEET_NAME, ws, { hidden: true });
+}
+
+// ===== Console report =====
+function printReport(players, sim, { lastYear, priorYear }) {
+  const yy = (y) => String(y).slice(-2);
+  const { myDraftLog, lineup, remaining } = sim;
+
+  const flagLine = (p) => "  " + p.name.padEnd(28) + ` ${lastYear}:` + p.gamesLast + `g  ${priorYear}:` + p.gamesPrior + "g  blend:" + p.blend;
+  console.log("=== PLAYER FLAGS ===");
+  console.log(`\nBOUNCE BACK candidates (${priorYear} significantly better than ${lastYear}):`);
+  players.filter(p => p.flag === "BOUNCE BACK").forEach(p => console.log(flagLine(p)));
+  console.log(`\nINJURY RISK (fewer ${lastYear} games, may regress):`);
+  players.filter(p => p.flag === "INJURY RISK").forEach(p => console.log(flagLine(p)));
+  console.log("");
+
+  console.log("Your picks: " + sim.myPickNums.join(", "));
+  console.log("");
+
+  console.log(`=== YOUR OPTIMAL 18-PLAYER DRAFT (Blended ${priorYear}+${lastYear}) ===\n`);
+  console.log("Pick | Rd | Player                    | Team | Position       | Score | Blend     | Flag          | All Position Scores");
+  console.log("-".repeat(160));
+
+  myDraftLog.forEach((d, i) => {
+    const allStr = POS_LIST.map(p => POS_SHORT[p] + ":" + d.allScores[p]).join("  ");
+    const phase = i < 6 ? "STARTER" : i < 9 ? "CORE" : i < 14 ? "DEPTH" : "SQUAD";
+    console.log(
+      String(d.pick).padStart(4) + " | " + String(d.round).padStart(2) + " | " +
+      d.player.padEnd(25) + " | " + d.team.padEnd(4) + " | " +
+      d.pos.padEnd(14) + " | " + String(d.posScore).padStart(5) + " | " +
+      d.blend.padEnd(9) + " | " + (d.flag || "-").padEnd(13) + " | " + allStr + "  " + phase
+    );
+  });
+
+  console.log("\n=== POSITION COVERAGE ===");
+  for (const posName of POS_LIST) {
+    const posPlayers = myDraftLog.filter(d => d.pos === posName);
+    console.log("\n  " + posName + " (" + posPlayers.length + " players):");
+    posPlayers.forEach(d => {
+      const flagStr = d.flag ? " [" + d.flag + "]" : "";
+      console.log("    " + d.player.padEnd(25) + " " + d.posScore + ` avg (${yy(lastYear)}g:` + d.gamesLast + ` ${yy(priorYear)}g:` + d.gamesPrior + ")" + flagStr);
+    });
+  }
+
+  console.log("\n=== OPTIMAL STARTING LINEUP ===\n");
+  for (const posName of POS_LIST) {
+    const p = lineup[posName];
+    if (p) {
+      const flagStr = p.flag ? " [" + p.flag + "]" : "";
+      console.log("  " + posName.padEnd(14) + ": " + p.player.padEnd(25) + " -> " + p.allScores[posName] + " pts/game" + flagStr);
+    }
+  }
+  console.log("  ---");
+  if (remaining.length > 0) {
+    console.log("  " + "Bench".padEnd(14) + ": " + remaining[0].player.padEnd(25) + " -> " + remaining[0].pos + " (" + remaining[0].posScore + ")");
+  }
+  if (remaining.length > 1) {
+    console.log("  " + "Reserve A".padEnd(14) + ": " + remaining[1].player.padEnd(25) + " -> covers FF/TF/RUC");
+  }
+  if (remaining.length > 2) {
+    console.log("  " + "Reserve B".padEnd(14) + ": " + remaining[2].player.padEnd(25) + " -> covers OFF/MID/TAK");
+  }
+  console.log("\n  Projected starting score: ~" + Math.round(sim.totalLineupScore) + " pts/week (before bench subs & tipping)");
+
+  console.log("\n=== FIRST 3 ROUNDS - EXPECTED BOARD ===\n");
+  for (const b of expectedBoard(players, sim, 24)) {
+    const who = b.mine ? " >>> YOU  : " : "  User " + b.userId + " : ";
+    console.log("  Pick " + String(b.pick).padStart(2) + " Rd " + b.round + who + b.player.padEnd(25) + " " + b.pos.padEnd(14) + " " + b.score);
   }
 }
 
-const remaining = myDraftLog.filter(d => !used.has(d.player));
-console.log("  ---");
-if (remaining.length > 0) {
-  console.log("  " + "Bench".padEnd(14) + ": " + remaining[0].player.padEnd(25) + " -> " + remaining[0].pos + " (" + remaining[0].posScore + ")");
-  totalLineupScore += remaining[0].posScore * 0.3;
-}
-if (remaining.length > 1) {
-  console.log("  " + "Reserve A".padEnd(14) + ": " + remaining[1].player.padEnd(25) + " -> covers FF/TF/RUC");
-}
-if (remaining.length > 2) {
-  console.log("  " + "Reserve B".padEnd(14) + ": " + remaining[2].player.padEnd(25) + " -> covers OFF/MID/TAK");
-}
-console.log("\n  Projected starting score: ~" + Math.round(totalLineupScore) + " pts/week (before bench subs & tipping)");
-
-// ===== Show what other teams likely draft =====
-console.log("\n=== FIRST 3 ROUNDS - EXPECTED BOARD ===\n");
-const drafted2 = new Set();
-for (const pick of allPicks.slice(0, 24)) {
-  const avail = players.filter(p => !drafted2.has(p.name)).sort((a, b) => b.compositeValue - a.compositeValue);
-  if (pick.userId === MY_USER) {
-    const d = myDraftLog.find(x => x.pick === pick.pick);
-    if (d) {
-      drafted2.add(d.player);
-      console.log("  Pick " + String(pick.pick).padStart(2) + " Rd " + pick.round + " >>> YOU  : " + d.player.padEnd(25) + " " + d.pos.padEnd(14) + " " + d.posScore);
-    }
-  } else {
-    if (avail[0]) {
-      drafted2.add(avail[0].name);
-      console.log("  Pick " + String(pick.pick).padStart(2) + " Rd " + pick.round + "  User " + pick.userId + " : " + avail[0].name.padEnd(25) + " " + avail[0].bestPos.padEnd(14) + " " + avail[0].bestAvg);
-    }
-  }
-}
-
-// ===== Write to xlsx =====
-const wb = XLSX.readFile("./public/afl-fantasy-2026.xlsx");
-
-const sheetData = [
-  ["DUZZATIP 2026 SNAKE DRAFT - BLENDED 2024+2025 SCORING"],
-  ["Draft Order: [6, 4, 7, 8, 1, 3, 2, 5]"],
-  ["Your picks: " + myPickNums.join(", ")],
-  ["Blending: 60/40 (2025/2024) default, 40/60 for low-sample 2025"],
-  [""],
-  ["DRAFT PLAN"],
-  ["Pick#", "Round", "Player", "Team", "Target Position", "DT Score", "2025 Games", "2024 Games", "Blend", "Flag",
-   "FF", "MID", "OFF", "TF", "TAK", "RUC", "Phase"]
-];
-
-myDraftLog.forEach((d, i) => {
-  const phase = i < 6 ? "Elite Starter" : i < 9 ? "Core Team" : i < 14 ? "Depth" : "Squad";
-  sheetData.push([
-    d.pick, d.round, d.player, d.team, d.pos, d.posScore, d.games2025, d.games2024, d.blend, d.flag,
-    d.allScores["Full Forward"], d.allScores["Midfielder"],
-    d.allScores["Offensive"], d.allScores["Tall Forward"],
-    d.allScores["Tackler"], d.allScores["Ruck"], phase
+// ===== MongoDB (thin IO) =====
+async function loadInputs(db, year) {
+  const lastYear = year - 1;
+  const priorYear = year - 2;
+  const projection = { _id: 0, player_name: 1, round: 1, timeOnGroundPercentage: 1,
+    kicks: 1, handballs: 1, marks: 1, tackles: 1, hitouts: 1, goals: 1, behinds: 1 };
+  const [lastRows, priorRows, playerDocs, standingsDoc] = await Promise.all([
+    db.collection(`${lastYear}_game_results`).find({}, { projection }).toArray(),
+    db.collection(`${priorYear}_game_results`).find({}, { projection }).toArray(),
+    db.collection(`${year}_players`).find({}, { projection: { _id: 0, player_name: 1, team_name: 1 } }).toArray(),
+    db.collection(`${lastYear}_final_standings`).findOne({ year: lastYear }).catch((e) => {
+      console.warn(`⚠ Could not read ${lastYear}_final_standings (${e.message}).`);
+      return null;
+    }),
   ]);
-});
-
-sheetData.push([""], ["STARTING LINEUP"]);
-sheetData.push(["Position", "Player", "DT Score", "Flag"]);
-for (const posName of POS_LIST) {
-  const p = lineup[posName];
-  if (p) sheetData.push([posName, p.player, p.allScores[posName], p.flag]);
-}
-if (remaining.length > 0) sheetData.push(["Bench", remaining[0].player, remaining[0].posScore]);
-if (remaining.length > 1) sheetData.push(["Reserve A", remaining[1].player, "FF/TF/RUC cover"]);
-if (remaining.length > 2) sheetData.push(["Reserve B", remaining[2].player, "OFF/MID/TAK cover"]);
-
-// Expected board
-sheetData.push([""], ["EXPECTED PICKS BY OTHERS (first 4 rounds)"]);
-sheetData.push(["Pick#", "Round", "User", "Player", "Position", "Score"]);
-const drafted3 = new Set();
-for (const pick of allPicks.slice(0, 32)) {
-  const avail = players.filter(p => !drafted3.has(p.name)).sort((a, b) => b.compositeValue - a.compositeValue);
-  if (pick.userId === MY_USER) {
-    const d = myDraftLog.find(x => x.pick === pick.pick);
-    if (d) { drafted3.add(d.player); sheetData.push([pick.pick, pick.round, "YOU", d.player, d.pos, d.posScore]); }
-  } else {
-    if (avail[0]) { drafted3.add(avail[0].name); sheetData.push([pick.pick, pick.round, "User " + pick.userId, avail[0].name, avail[0].bestPos, avail[0].bestAvg]); }
+  if (lastRows.length === 0) {
+    throw new Error(`No stats in ${lastYear}_game_results — nothing to rank players on.`);
   }
-}
-
-// Alternatives
-sheetData.push([""], ["ALTERNATIVES (if target taken)"]);
-sheetData.push(["Your Pick#", "Primary", "Pos", "Score", "Alt 1", "Pos", "Score", "Alt 2", "Pos", "Score", "Alt 3", "Pos", "Score"]);
-const drafted4 = new Set();
-for (const pick of allPicks) {
-  const avail = players.filter(p => !drafted4.has(p.name));
-  if (pick.userId === MY_USER) {
-    const d = myDraftLog.find(x => x.pick === pick.pick);
-    if (d) {
-      const alts = avail
-        .filter(p => p.name !== d.player)
-        .sort((a, b) => b.posScores[d.pos] - a.posScores[d.pos])
-        .slice(0, 3);
-      sheetData.push([
-        d.pick, d.player, d.pos, d.posScore,
-        alts[0]?.name || "", alts[0]?.bestPos || "", alts[0]?.posScores[d.pos] || "",
-        alts[1]?.name || "", alts[1]?.bestPos || "", alts[1]?.posScores[d.pos] || "",
-        alts[2]?.name || "", alts[2]?.bestPos || "", alts[2]?.posScores[d.pos] || ""
-      ]);
-      drafted4.add(d.player);
-    }
-  } else {
-    const best = avail.sort((a, b) => b.compositeValue - a.compositeValue)[0];
-    if (best) drafted4.add(best.name);
+  if (playerDocs.length === 0) {
+    throw new Error(`${year}_players is empty — run: node update-player-list.js --year=${year}`);
   }
+  if (priorRows.length === 0) {
+    console.log(`(no ${priorYear}_game_results — ranking on ${lastYear} alone)`);
+  }
+  return { lastRows, priorRows, playerDocs, standingsDoc };
 }
 
-// Flagged players
-sheetData.push([""], ["FLAGGED PLAYERS"]);
-sheetData.push(["Player", "Team", "Flag", "2025 Games", "2024 Games", "Blend", "Best Position", "Best Score"]);
-players.filter(p => p.flag).sort((a, b) => b.bestAvg - a.bestAvg).forEach(p => {
-  sheetData.push([p.name, p.team, p.flag, p.games2025, p.games2024, p.blend, p.bestPos, p.bestAvg]);
-});
+async function main() {
+  require("dotenv").config({ path: ".env.local" });
+  const { MongoClient } = require("mongodb");
 
-const draftWs = XLSX.utils.aoa_to_sheet(sheetData);
-draftWs["!cols"] = [
-  { wch: 8 }, { wch: 6 }, { wch: 25 }, { wch: 6 }, { wch: 16 }, { wch: 9 }, { wch: 10 }, { wch: 10 },
-  { wch: 10 }, { wch: 14 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 7 }, { wch: 14 }
-];
+  const YEAR = CURRENT_YEAR;
+  const LAST_YEAR = YEAR - 1;
+  const PRIOR_YEAR = YEAR - 2;
+  const years = { year: YEAR, lastYear: LAST_YEAR, priorYear: PRIOR_YEAR };
 
-const existingIdx = wb.SheetNames.indexOf("DT-My Draft Plan");
-if (existingIdx >= 0) {
-  wb.SheetNames.splice(existingIdx, 1);
-  delete wb.Sheets["DT-My Draft Plan"];
-  if (wb.Workbook?.Sheets) wb.Workbook.Sheets.splice(existingIdx, 1);
+  console.log(`DuzzaTip ${YEAR} snake draft simulation — ranking on ${LAST_YEAR} + ${PRIOR_YEAR} stats\n`);
+  if (!process.env.MONGODB_URI) throw new Error("MONGODB_URI is not set (.env.local)");
+  const client = new MongoClient(process.env.MONGODB_URI, {
+    serverApi: { version: "1", strict: true, deprecationErrors: true },
+    connectTimeoutMS: 10000,
+  });
+
+  let inputs;
+  try {
+    await client.connect();
+    inputs = await loadInputs(client.db("afl_database"), YEAR);
+  } finally {
+    await client.close();
+  }
+
+  const { order, fromStandings } = draftOrderFromStandings(inputs.standingsDoc, FALLBACK_DRAFT_ORDER);
+  if (fromStandings) {
+    console.log(`Draft order from ${LAST_YEAR} final standings: ${order.join(", ")}\n`);
+  } else {
+    console.warn("!".repeat(78));
+    console.warn(`⚠ No ${LAST_YEAR}_final_standings saved — using the FALLBACK order ${order.join(", ")}.`);
+    console.warn(`  This simulation is only as good as that order. Save the real one first:`);
+    console.warn(`  app → Past Seasons → ${LAST_YEAR} → Season Ladder → "Save Draft Order".`);
+    console.warn("!".repeat(78) + "\n");
+  }
+
+  const players = buildPlayers({ ...inputs, lastYear: LAST_YEAR, priorYear: PRIOR_YEAR });
+  const sim = simulateDraft(players, order, MY_USER);
+  printReport(players, sim, years);
+
+  const file = outputFile(YEAR);
+  const wb = fs.existsSync(file) ? XLSX.readFile(file) : XLSX.utils.book_new();
+  addPlanSheet(wb, buildPlanSheetRows(players, sim, years));
+  XLSX.writeFile(wb, file);
+  console.log(`\n\nDraft plan saved to sheet "${SHEET_NAME}" of ${path.relative(process.cwd(), file)}`);
 }
-XLSX.utils.book_append_sheet(wb, draftWs, "DT-My Draft Plan");
-if (!wb.Workbook) wb.Workbook = {};
-if (!wb.Workbook.Sheets) wb.Workbook.Sheets = [];
-while (wb.Workbook.Sheets.length < wb.SheetNames.length) wb.Workbook.Sheets.push({});
-wb.Workbook.Sheets[wb.SheetNames.indexOf("DT-My Draft Plan")] = { Hidden: 1 };
 
-XLSX.writeFile(wb, "./public/afl-fantasy-2026.xlsx");
-console.log("\n\nDraft plan saved to hidden sheet \"DT-My Draft Plan\"");
+if (require.main === module) {
+  main().catch(e => { console.error(e.message); process.exit(1); });
+}
+
+module.exports = { POSITIONS, POS_CAPS, buildPlayers, simulateDraft, buildPlanSheetRows, addPlanSheet };

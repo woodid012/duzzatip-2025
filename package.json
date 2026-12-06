@@ -8,6 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "draft": "node draft-assistant.js",
+    "draft:simulate": "node simulate-draft.js",
+    "draft:guide": "node generate-draft-guide.js",
     "weekly": "node lockout-notify.js --interactive",
     "team": "node lockout-notify.js --interactive --team",
     "tips": "node lockout-notify.js --interactive --tips",

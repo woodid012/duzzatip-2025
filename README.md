@@ -48,6 +48,8 @@ npm run season:check -- --year=2027   # rehearse next season before New Year
 npm run season:fixtures               # download the season's fixtures + correct kickoff times
 npm run season:players                # AFL API -> <year>_players, sync <year>_squads
 npm run season:players:dry            # preview that diff, write nothing
+npm run draft:guide                   # pre-draft: MongoDB stats -> public/draft-guide-<year>.xlsx
+npm run draft:simulate                # pre-draft: simulated snake draft -> "DT-My Draft Plan" sheet in it
 ```
 
 Every root script takes `--year=YYYY` to target a season other than the current

@@ -42,3 +42,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# personal pre-draft workbooks (draft:simulate / draft:guide) — public/ is web-served
+/public/draft-guide-*.xlsx

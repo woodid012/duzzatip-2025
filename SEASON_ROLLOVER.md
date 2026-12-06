@@ -139,8 +139,18 @@ estimate from the placeholder finals dates — re-check per step 6).
   abbreviation maps in `update-player-list.js` / `api/update-players`.
 - **Team renames in the league**: `USER_NAMES` / `TEAM_LOGOS` in `constants.js`.
 
-## Legacy, not season-aware
+## Pre-draft analysis (optional)
 
-`simulate-draft.js` and `generate-draft-guide.js` are one-off 2026 pre-draft
-analyses that read hand-downloaded CSV/XLSX files. `draft-assistant.js` replaces
-them; they are kept for reference only.
+Two offline companions to `npm run draft`. Both follow the season, read only
+MongoDB (no CSV/XLSX downloads), and write `public/draft-guide-<year>.xlsx` —
+created if missing; each script replaces only its own sheets, so they can be
+run in either order and re-run.
+
+| Command | What it writes |
+|---|---|
+| `npm run draft:guide` | Draft board, a top-100 sheet per position, dual-position value and strategy sheets, scored game-by-game on `<year-1>_game_results` for players in `<year>_players`. |
+| `npm run draft:simulate` | Simulates the full snake draft on the blended `<year-1>` / `<year-2>` stats and writes the hidden "DT-My Draft Plan" sheet. Needs the draft order from step 1 — it warns loudly and uses a stale fallback order without it. |
+
+Add `-- --year=2027` to run them before New Year. The workbook holds your own
+draft plan and sits under `public/`: don't commit it unless you want the league
+to be able to download it.

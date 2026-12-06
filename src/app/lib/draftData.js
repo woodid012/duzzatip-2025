@@ -1,10 +1,11 @@
 // src/app/lib/draftData.js
 //
 // Year-agnostic building blocks for the pre-season draft tools
-// (draft-assistant.js). Pure functions over plain arrays — no file or database
-// access — so the same code serves every season: the caller hands in LAST
-// season's and the PRIOR season's `<year>_game_results` rows, this season's
-// player list and this season's fixtures.
+// (draft-assistant.js, simulate-draft.js, generate-draft-guide.js). Pure
+// functions over plain arrays and objects — no file or database access — so
+// the same code serves every season: the caller hands in LAST season's and the
+// PRIOR season's `<year>_game_results` rows, this season's player list and
+// this season's fixtures.
 //
 // CommonJS so the root CLI scripts can require it.
 
@@ -17,12 +18,11 @@ const num = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-// Group `<year>_game_results` rows into per-player game lists.
-// Drops pre-season/Opening Round (round < 1), sub-affected appearances (a
+// Walk `<year>_game_results` rows, yielding the ones that count as a game:
+// drops pre-season/Opening Round (round < 1), sub-affected appearances (a
 // recorded time-on-ground under `minTog`%) and duplicate rows for a round.
 // Rows with no TOG recorded (all of 2025) are kept.
-function gamesByPlayer(rows, { minTog = 50 } = {}) {
-  const out = {};
+function* eligibleRows(rows, { minTog = 50 } = {}) {
   const seen = new Set();
   for (const r of rows || []) {
     const name = (r.player_name || "").trim();
@@ -33,8 +33,17 @@ function gamesByPlayer(rows, { minTog = 50 } = {}) {
     const key = `${name}|${round}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    yield { name, round, row: r };
+  }
+}
+
+// Group `<year>_game_results` rows into per-player game lists (see
+// eligibleRows for what is dropped).
+function gamesByPlayer(rows, opts) {
+  const out = {};
+  for (const { name, row } of eligibleRows(rows, opts)) {
     const game = {};
-    for (const k of STAT_KEYS) game[k] = num(r[k]);
+    for (const k of STAT_KEYS) game[k] = num(row[k]);
     (out[name] = out[name] || []).push(game);
   }
   return out;
@@ -151,4 +160,117 @@ function teamByeRounds(fixtures, { lastRound = 24 } = {}) {
   return { byTeam, rounds: [...all].sort((a, b) => a - b) };
 }
 
-module.exports = { STAT_KEYS, gamesByPlayer, averageStats, buildDraftPlayers, teamByeRounds };
+/**
+ * One season's per-player profile for the draft-guide workbook
+ * (generate-draft-guide.js): for every position the per-game avg / max / min /
+ * total, plus average raw stats. Unlike buildDraftPlayers this scores each
+ * GAME and then averages, so caps and bonuses in the formulas apply per game.
+ *
+ * Rows are `<year>_game_results` docs. Optional row fields used when present:
+ * team_name (club that season — the latest round wins), startingPosition
+ * (most common one becomes aflPos), timeOnGroundPercentage and
+ * dreamTeamPoints (averaged over the games that recorded them, else null).
+ *
+ * Returns an array sorted by best position average, best first. Players with
+ * fewer than `minGames` counted games are left out.
+ */
+function seasonProfiles(rows, positions, { minTog = 50, minGames = 3 } = {}) {
+  const round1 = (v) => Math.round(v * 10) / 10;
+  const byName = {};
+  for (const { name, round, row } of eligibleRows(rows, { minTog })) {
+    const game = { round };
+    for (const k of STAT_KEYS) game[k] = num(row[k]);
+    game.tog = num(row.timeOnGroundPercentage);
+    game.fantasy = num(row.dreamTeamPoints);
+    game.team = (row.team_name || "").trim();
+    game.aflPos = (row.startingPosition || "").trim();
+    (byName[name] = byName[name] || []).push(game);
+  }
+
+  const avgOfRecorded = (games, key) => {
+    const vals = games.map(g => g[key]).filter(v => v > 0);
+    return vals.length ? round1(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+  };
+
+  const profiles = [];
+  for (const [name, games] of Object.entries(byName)) {
+    const n = games.length;
+    if (n < minGames) continue;
+
+    const posScores = {};
+    let bestPos = "", bestAvg = 0;
+    for (const [posName, formula] of Object.entries(positions)) {
+      const scores = games.map(g => formula(g));
+      const total = scores.reduce((a, b) => a + b, 0);
+      const avg = round1(total / n);
+      posScores[posName] = { avg, max: Math.max(...scores), min: Math.min(...scores), total };
+      if (avg > bestAvg) { bestAvg = avg; bestPos = posName; }
+    }
+
+    const avgStats = {};
+    for (const k of STAT_KEYS) avgStats[k] = round1(games.reduce((a, g) => a + g[k], 0) / n);
+    avgStats.disposals = round1(games.reduce((a, g) => a + g.kicks + g.handballs, 0) / n);
+    avgStats.tog = avgOfRecorded(games, "tog");
+    avgStats.fantasyPts = avgOfRecorded(games, "fantasy");
+
+    const posCount = {};
+    for (const g of games) if (g.aflPos) posCount[g.aflPos] = (posCount[g.aflPos] || 0) + 1;
+    const aflPos = Object.entries(posCount).sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+    const latest = games.filter(g => g.team).sort((a, b) => b.round - a.round)[0];
+
+    profiles.push({ name, team: latest ? latest.team : "", games: n, aflPos, bestPos, bestAvg, posScores, avgStats });
+  }
+  return profiles.sort((a, b) => b.bestAvg - a.bestAvg);
+}
+
+/**
+ * The draft order (userIds, spoon first) from a `<year>_final_standings` doc
+ * { year, standings: [{ userId, ... }] }. Anything other than a full table of
+ * `teams` entries falls back to `fallback` — callers should warn loudly when
+ * `fromStandings` is false.
+ */
+function draftOrderFromStandings(doc, fallback, { teams = 8 } = {}) {
+  const ids = Array.isArray(doc?.standings) ? doc.standings.map(s => s?.userId) : [];
+  if (ids.length === teams && ids.every(id => id !== undefined && id !== null)) {
+    return { order: ids, fromStandings: true };
+  }
+  return { order: [...fallback], fromStandings: false };
+}
+
+// Every pick of a snake draft: odd rounds run in `order`, even rounds reversed.
+function snakePicks(order, rounds = 18) {
+  const picks = [];
+  for (let round = 1; round <= rounds; round++) {
+    const o = round % 2 === 1 ? [...order] : [...order].reverse();
+    o.forEach(userId => picks.push({ pick: picks.length + 1, round, userId }));
+  }
+  return picks;
+}
+
+/**
+ * Put `sheet` into a SheetJS workbook object under `name`, replacing a sheet
+ * of that name if there is one (so the draft scripts can be re-run, in any
+ * order, against the same file). `hidden` hides the tab — ignored when it
+ * would leave the workbook with no visible sheet, which Excel rejects.
+ * Plain object surgery: no dependency on the xlsx package.
+ */
+function upsertSheet(wb, name, sheet, { hidden = false } = {}) {
+  if (!wb.SheetNames) wb.SheetNames = [];
+  if (!wb.Sheets) wb.Sheets = {};
+  if (!wb.Workbook) wb.Workbook = {};
+  const meta = wb.Workbook.Sheets || (wb.Workbook.Sheets = []);
+  while (meta.length < wb.SheetNames.length) meta.push({});
+
+  const at = wb.SheetNames.indexOf(name);
+  if (at >= 0) { wb.SheetNames.splice(at, 1); meta.splice(at, 1); }
+  const othersVisible = meta.some(m => !m || !m.Hidden);
+  wb.SheetNames.push(name);
+  wb.Sheets[name] = sheet;
+  meta.push({ Hidden: hidden && othersVisible ? 1 : 0 });
+  return wb;
+}
+
+module.exports = {
+  STAT_KEYS, gamesByPlayer, averageStats, buildDraftPlayers, teamByeRounds,
+  seasonProfiles, draftOrderFromStandings, snakePicks, upsertSheet,
+};

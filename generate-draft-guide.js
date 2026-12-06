@@ -1,19 +1,30 @@
+#!/usr/bin/env node
 /**
- * LEGACY — a one-off analysis for the 2026 draft. It reads hand-downloaded
- * 2024/2025 CSV/XLSX files that are not all in the repo, and is NOT
- * season-aware. For any season use `npm run draft` (draft-assistant.js), which
- * reads everything it needs from MongoDB and the fixture file.
+ * DuzzaTip Draft Guide Generator (any season — see src/app/lib/season.js)
+ * Run: npm run draft:guide               (or: node generate-draft-guide.js)
+ *      npm run draft:guide -- --year=2027
  *
- * DuzzaTip 2026 Draft Guide Generator
+ * Scores every game of LAST season with the DuzzaTip position formulas,
+ * keeps the players on THIS season's list, and writes the draft-guide sheets
+ * (DT Draft Board, one per position, DT-Dual Value, DT-Strategy) into
+ * ./public/draft-guide-<year>.xlsx. The workbook is created if it is not
+ * there; on a re-run only these sheets are replaced.
  *
- * Reads 2025 AFL stats, calculates DuzzaTip position scores,
- * cross-references with 2026 available players, and creates
- * a hidden draft guide sheet in the xlsx file.
+ * Nothing to edit for a new year. Reads from MongoDB (afl_database):
+ *   <year-1>_game_results   per-game stats (the season being scored)
+ *   <year-2>_game_results   only for the prior-season fantasy average column
+ *   <year>_players          the draftable pool
+ *
+ * The salary / ownership / DFS-position columns of the 2026 edition came from a
+ * hand-downloaded third-party spreadsheet and are gone; the fantasy averages
+ * are now the AFL's own dreamTeamPoints from game_results.
  */
 
-const XLSX = require('xlsx');
 const fs = require('fs');
-const Papa = require('papaparse');
+const path = require('path');
+const XLSX = require('xlsx');
+const { CURRENT_YEAR } = require('./src/app/lib/season');
+const { seasonProfiles, upsertSheet } = require('./src/app/lib/draftData');
 
 // ===== DuzzaTip Scoring Formulas =====
 const POSITION_FORMULAS = {
@@ -35,421 +46,257 @@ const POSITION_FORMULAS = {
     return s.hitouts + regularMarks + bonusMarks * 3;
   }
 };
+const POS_NAMES = Object.keys(POSITION_FORMULAS);
+const POS_SHEET = {
+  'Full Forward': 'DT-FF', 'Midfielder': 'DT-MID', 'Offensive': 'DT-OFF',
+  'Tall Forward': 'DT-TF', 'Tackler': 'DT-TAK', 'Ruck': 'DT-RUC',
+};
 
-// ===== 1. Parse 2025 Stats CSV =====
-const csvRaw = fs.readFileSync('./afl-stats-1771399552485.csv', 'utf8');
-// Skip first 3 lines (header info)
-const csvLines = csvRaw.split('\n');
-const csvData = csvLines.slice(3).join('\n');
-const parsed = Papa.parse(csvData, { header: true, skipEmptyLines: true });
+const outputFile = (year) => path.join(__dirname, 'public', `draft-guide-${year}.xlsx`);
+const blank = (v) => (v === null || v === undefined ? '' : v);
+const widths = (...w) => w.map(wch => ({ wch }));
 
-// Build per-player game stats
-const playerGames = {}; // { playerName: { team, games: [{stats}] } }
-
-for (const row of parsed.data) {
-  if (!row.player || !row.team) continue;
-  const name = row.player.trim();
-  const team = row.team.trim();
-
-  // Only use regular season (rounds 1-24) and exclude very low TOG games
-  const round = parseInt(row.round);
-  const tog = parseFloat(row.tog) || 0;
-  if (round < 1 || tog < 50) continue;
-
-  const stats = {
-    round,
-    kicks: parseInt(row.kicks) || 0,
-    handballs: parseInt(row.handballs) || 0,
-    marks: parseInt(row.marks) || 0,
-    tackles: parseInt(row.tackles) || 0,
-    hitouts: parseInt(row.hitouts) || 0,
-    goals: parseInt(row.goals) || 0,
-    behinds: parseInt(row.behinds) || 0,
-    tog,
-    fantasyPoints: parseFloat(row.fantasyPoints) || 0,
-    namedPosition: row.namedPosition || ''
-  };
-
-  if (!playerGames[name]) {
-    playerGames[name] = { team, games: [] };
+// ===== Score the players (pure) =====
+// lastRows / priorRows: `<year>_game_results` docs; playerDocs: `<year>_players`
+// docs { player_name, team_name }. Returns last season's profiles for players
+// on this season's list, best position average first.
+function buildGuidePlayers({ lastRows, priorRows, playerDocs }) {
+  const available = new Map();
+  for (const d of playerDocs || []) {
+    if (d.player_name && d.team_name) available.set(d.player_name.trim(), d.team_name.trim());
   }
-  playerGames[name].games.push(stats);
+  const priorFantasy = new Map(
+    seasonProfiles(priorRows, POSITION_FORMULAS, { minGames: 1 }).map(p => [p.name, p.avgStats.fantasyPts])
+  );
+  // Need at least 3 games for a meaningful average (seasonProfiles default).
+  return seasonProfiles(lastRows, POSITION_FORMULAS)
+    .filter(p => available.has(p.name))
+    .map(p => ({
+      ...p,
+      teamNow: available.get(p.name),
+      teamLast: p.team,
+      fantasyPrior: priorFantasy.get(p.name) ?? null,
+    }));
 }
 
-// ===== 2. Load 2026 available players =====
-const playerList2026Raw = fs.readFileSync('./python/upload_list_2026.csv', 'utf8');
-const playerList2026 = Papa.parse(playerList2026Raw, { header: true, skipEmptyLines: true });
-const available2026 = new Map();
-for (const row of playerList2026.data) {
-  if (row.player && row.team) {
-    available2026.set(row.player.trim(), row.team.trim());
-  }
-}
+// ===== Build the sheets (pure) =====
+// Returns [{ name, rows, cols }] in workbook order.
+function buildGuideSheets(playerScores, { year, lastYear, priorYear }) {
+  const sheets = [];
+  const posAvgs = (p) => POS_NAMES.map(pos => p.posScores[pos].avg);
+  const rawStats = (p) => [
+    p.avgStats.kicks, p.avgStats.handballs, p.avgStats.marks, p.avgStats.tackles,
+    p.avgStats.hitouts, p.avgStats.goals, p.avgStats.behinds,
+  ];
+  const byPos = (posName) => [...playerScores].sort((a, b) => b.posScores[posName].avg - a.posScores[posName].avg);
 
-// ===== 3. Load xlsx for 2024/2023 fantasy averages =====
-const wb = XLSX.readFile('./public/afl-fantasy-2026.xlsx');
-const ws = wb.Sheets['afl-fantasy-2026'];
-const xlsxData = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-
-// Row 9 (index 8) is headers
-const xlsxPlayerData = {};
-for (let i = 9; i < xlsxData.length; i++) {
-  const row = xlsxData[i];
-  if (!row[0]) continue;
-  const name = row[0].toString().trim();
-  xlsxPlayerData[name] = {
-    salary: row[4] || '',
-    owned: row[5] || '',
-    position: row[6] || '',
-    gms2025: row[7] || '',
-    fp2025: row[8] || '',
-    reg2025: row[14] || '',
-    l5_2025: row[15] || '',
-    fp2024: row[17] || '',
-    fp2023: row[18] || ''
-  };
-}
-
-// ===== 4. Calculate DuzzaTip scores per player =====
-const playerScores = [];
-
-for (const [name, data] of Object.entries(playerGames)) {
-  // Only include players available in 2026
-  const team2026 = available2026.get(name);
-  if (!team2026) continue;
-
-  const games = data.games;
-  if (games.length < 3) continue; // Need at least 3 games for meaningful avg
-
-  const numGames = games.length;
-
-  // Calculate per-game scores for each position
-  const posScores = {};
-  for (const [posName, formula] of Object.entries(POSITION_FORMULAS)) {
-    const gameScores = games.map(g => formula(g));
-    const total = gameScores.reduce((a, b) => a + b, 0);
-    const avg = total / numGames;
-    const max = Math.max(...gameScores);
-    const min = Math.min(...gameScores);
-    // Consistency: % of games scoring above median
-    gameScores.sort((a, b) => a - b);
-    const median = gameScores[Math.floor(numGames / 2)];
-
-    posScores[posName] = {
-      avg: Math.round(avg * 10) / 10,
-      max,
-      min,
-      total
-    };
-  }
-
-  // Find best position
-  let bestPos = '';
-  let bestAvg = 0;
-  for (const [pos, scores] of Object.entries(posScores)) {
-    if (scores.avg > bestAvg) {
-      bestAvg = scores.avg;
-      bestPos = pos;
-    }
-  }
-
-  // Get supplementary data from xlsx
-  const xlsxInfo = xlsxPlayerData[name] || {};
-
-  // Determine primary AFL position from most common named position
-  const posCount = {};
-  for (const g of games) {
-    if (g.namedPosition) {
-      posCount[g.namedPosition] = (posCount[g.namedPosition] || 0) + 1;
-    }
-  }
-  const primaryPos = Object.entries(posCount).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-
-  // Average raw stats
-  const avgStats = {
-    kicks: Math.round(games.reduce((a, g) => a + g.kicks, 0) / numGames * 10) / 10,
-    handballs: Math.round(games.reduce((a, g) => a + g.handballs, 0) / numGames * 10) / 10,
-    marks: Math.round(games.reduce((a, g) => a + g.marks, 0) / numGames * 10) / 10,
-    tackles: Math.round(games.reduce((a, g) => a + g.tackles, 0) / numGames * 10) / 10,
-    hitouts: Math.round(games.reduce((a, g) => a + g.hitouts, 0) / numGames * 10) / 10,
-    goals: Math.round(games.reduce((a, g) => a + g.goals, 0) / numGames * 10) / 10,
-    behinds: Math.round(games.reduce((a, g) => a + g.behinds, 0) / numGames * 10) / 10,
-    disposals: Math.round(games.reduce((a, g) => a + g.kicks + g.handballs, 0) / numGames * 10) / 10,
-    tog: Math.round(games.reduce((a, g) => a + g.tog, 0) / numGames * 10) / 10,
-    fantasyPts: Math.round(games.reduce((a, g) => a + g.fantasyPoints, 0) / numGames * 10) / 10
-  };
-
-  playerScores.push({
-    name,
-    team2025: data.team,
-    team2026,
-    games: numGames,
-    aflPos: primaryPos,
-    bestPos,
-    bestAvg,
-    posScores,
-    avgStats,
-    xlsxInfo
-  });
-}
-
-// Sort by best position average score (overall value)
-playerScores.sort((a, b) => b.bestAvg - a.bestAvg);
-
-// ===== 5. Build the sheets =====
-
-// --- Sheet 1: OVERALL DRAFT BOARD (sorted by best DuzzaTip score) ---
-const overallHeaders = [
-  'Rank', 'Player', 'Team 2026', 'Team 2025', 'Games', 'AFL Pos',
-  'Best DT Position', 'Best DT Avg',
-  'FF Avg', 'MID Avg', 'OFF Avg', 'TF Avg', 'TAK Avg', 'RUC Avg',
-  'Avg Kicks', 'Avg HB', 'Avg Marks', 'Avg Tackles', 'Avg HO', 'Avg Goals', 'Avg Behinds',
-  'Avg Disposals', 'Avg TOG%', 'Avg Fantasy Pts',
-  'Salary', 'Owned%', 'DFS Position',
-  'FP 2024 Avg', 'FP 2023 Avg'
-];
-
-const overallData = [overallHeaders];
-playerScores.forEach((p, i) => {
-  overallData.push([
-    i + 1,
-    p.name,
-    p.team2026,
-    p.team2025,
-    p.games,
-    p.aflPos,
-    p.bestPos,
-    p.bestAvg,
-    p.posScores['Full Forward'].avg,
-    p.posScores['Midfielder'].avg,
-    p.posScores['Offensive'].avg,
-    p.posScores['Tall Forward'].avg,
-    p.posScores['Tackler'].avg,
-    p.posScores['Ruck'].avg,
-    p.avgStats.kicks,
-    p.avgStats.handballs,
-    p.avgStats.marks,
-    p.avgStats.tackles,
-    p.avgStats.hitouts,
-    p.avgStats.goals,
-    p.avgStats.behinds,
-    p.avgStats.disposals,
-    p.avgStats.tog,
-    p.avgStats.fantasyPts,
-    p.xlsxInfo.salary || '',
-    p.xlsxInfo.owned ? (Math.round(p.xlsxInfo.owned * 10000) / 100) + '%' : '',
-    p.xlsxInfo.position || '',
-    p.xlsxInfo.fp2024 || '',
-    p.xlsxInfo.fp2023 || ''
-  ]);
-});
-
-// --- Per-Position Sheets ---
-const positionSheets = {};
-for (const posName of Object.keys(POSITION_FORMULAS)) {
-  const sorted = [...playerScores].sort((a, b) => b.posScores[posName].avg - a.posScores[posName].avg);
-  const headers = [
-    'Rank', 'Player', 'Team 2026', 'Games', 'AFL Pos',
-    `${posName} Avg`, `${posName} Max`, `${posName} Min`,
-    'Best DT Pos', 'Best DT Avg',
+  // --- OVERALL DRAFT BOARD (sorted by best DuzzaTip score) ---
+  const overallData = [[
+    'Rank', 'Player', `Team ${year}`, `Team ${lastYear}`, `${lastYear} Games`, 'AFL Pos',
+    'Best DT Position', 'Best DT Avg',
+    'FF Avg', 'MID Avg', 'OFF Avg', 'TF Avg', 'TAK Avg', 'RUC Avg',
     'Avg Kicks', 'Avg HB', 'Avg Marks', 'Avg Tackles', 'Avg HO', 'Avg Goals', 'Avg Behinds',
-    'FP 2024', 'FP 2023'
-  ];
-  const data = [headers];
-  sorted.slice(0, 100).forEach((p, i) => {
-    data.push([
-      i + 1,
-      p.name,
-      p.team2026,
-      p.games,
-      p.aflPos,
-      p.posScores[posName].avg,
-      p.posScores[posName].max,
-      p.posScores[posName].min,
-      p.bestPos,
-      p.bestAvg,
-      p.avgStats.kicks,
-      p.avgStats.handballs,
-      p.avgStats.marks,
-      p.avgStats.tackles,
-      p.avgStats.hitouts,
-      p.avgStats.goals,
-      p.avgStats.behinds,
-      p.xlsxInfo.fp2024 || '',
-      p.xlsxInfo.fp2023 || ''
+    'Avg Disposals', 'Avg TOG%', `Fantasy Avg ${lastYear}`, `Fantasy Avg ${priorYear}`
+  ]];
+  playerScores.forEach((p, i) => {
+    overallData.push([
+      i + 1, p.name, p.teamNow, p.teamLast, p.games, p.aflPos,
+      p.bestPos, p.bestAvg,
+      ...posAvgs(p),
+      ...rawStats(p),
+      p.avgStats.disposals, blank(p.avgStats.tog), blank(p.avgStats.fantasyPts), blank(p.fantasyPrior)
     ]);
   });
-  positionSheets[posName] = data;
-}
-
-// --- Sheet: DUAL POSITION VALUE (players who score well in 2+ positions) ---
-const dualHeaders = [
-  'Rank', 'Player', 'Team 2026', 'Games',
-  'Pos 1', 'Pos 1 Avg', 'Pos 2', 'Pos 2 Avg', 'Combined Value',
-  'FF', 'MID', 'OFF', 'TF', 'TAK', 'RUC'
-];
-const dualData = [dualHeaders];
-const dualPlayers = playerScores.map(p => {
-  const sortedPos = Object.entries(p.posScores)
-    .sort((a, b) => b[1].avg - a[1].avg);
-  return {
-    ...p,
-    pos1: sortedPos[0],
-    pos2: sortedPos[1],
-    combinedValue: sortedPos[0][1].avg + sortedPos[1][1].avg
-  };
-}).sort((a, b) => b.combinedValue - a.combinedValue);
-
-dualPlayers.slice(0, 100).forEach((p, i) => {
-  dualData.push([
-    i + 1,
-    p.name,
-    p.team2026,
-    p.games,
-    p.pos1[0], p.pos1[1].avg,
-    p.pos2[0], p.pos2[1].avg,
-    Math.round(p.combinedValue * 10) / 10,
-    p.posScores['Full Forward'].avg,
-    p.posScores['Midfielder'].avg,
-    p.posScores['Offensive'].avg,
-    p.posScores['Tall Forward'].avg,
-    p.posScores['Tackler'].avg,
-    p.posScores['Ruck'].avg
-  ]);
-});
-
-// --- Sheet: DRAFT STRATEGY GUIDE ---
-const stratHeaders = [
-  'Category', 'Recommendation', 'Player', 'Team', 'DT Avg', 'Notes'
-];
-const stratData = [stratHeaders];
-
-// Top pick per position
-for (const posName of Object.keys(POSITION_FORMULAS)) {
-  const sorted = [...playerScores].sort((a, b) => b.posScores[posName].avg - a.posScores[posName].avg);
-  const top3 = sorted.slice(0, 3);
-  top3.forEach((p, i) => {
-    stratData.push([
-      `Top ${posName}`,
-      i === 0 ? 'MUST DRAFT' : i === 1 ? 'HIGH VALUE' : 'STRONG PICK',
-      p.name,
-      p.team2026,
-      p.posScores[posName].avg,
-      `${p.games} games, Best pos: ${p.bestPos} (${p.bestAvg})`
-    ]);
+  sheets.push({
+    name: 'DT Draft Board', rows: overallData,
+    cols: widths(5, 25, 6, 22, 6, 8, 15, 10, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 10, 8, 12, 12),
   });
-  stratData.push(['', '', '', '', '', '']); // spacer
-}
 
-// Versatile players (score well in 3+ positions above average)
-stratData.push(['', '', '', '', '', '']);
-stratData.push(['VERSATILE PICKS', 'Players scoring well in multiple DuzzaTip positions', '', '', '', '']);
-
-const positionAverages = {};
-for (const posName of Object.keys(POSITION_FORMULAS)) {
-  const allScores = playerScores.map(p => p.posScores[posName].avg);
-  positionAverages[posName] = allScores.reduce((a, b) => a + b, 0) / allScores.length;
-}
-
-const versatile = playerScores.filter(p => {
-  let aboveAvgCount = 0;
-  for (const [posName, scores] of Object.entries(p.posScores)) {
-    if (scores.avg > positionAverages[posName] * 1.5) aboveAvgCount++;
+  // --- Per-position sheets (top 100) ---
+  for (const posName of POS_NAMES) {
+    const data = [[
+      'Rank', 'Player', `Team ${year}`, `${lastYear} Games`, 'AFL Pos',
+      `${posName} Avg`, `${posName} Max`, `${posName} Min`,
+      'Best DT Pos', 'Best DT Avg',
+      'Avg Kicks', 'Avg HB', 'Avg Marks', 'Avg Tackles', 'Avg HO', 'Avg Goals', 'Avg Behinds',
+      `Fantasy Avg ${lastYear}`, `Fantasy Avg ${priorYear}`
+    ]];
+    byPos(posName).slice(0, 100).forEach((p, i) => {
+      data.push([
+        i + 1, p.name, p.teamNow, p.games, p.aflPos,
+        p.posScores[posName].avg, p.posScores[posName].max, p.posScores[posName].min,
+        p.bestPos, p.bestAvg,
+        ...rawStats(p),
+        blank(p.avgStats.fantasyPts), blank(p.fantasyPrior)
+      ]);
+    });
+    sheets.push({
+      name: POS_SHEET[posName], rows: data,
+      cols: widths(5, 25, 6, 6, 8, 10, 8, 8, 15, 10, 8, 8, 8, 8, 8, 8, 8, 12, 12),
+    });
   }
-  return aboveAvgCount >= 3;
-}).slice(0, 15);
 
-versatile.forEach(p => {
-  const goodPositions = Object.entries(p.posScores)
-    .filter(([posName, scores]) => scores.avg > positionAverages[posName] * 1.5)
-    .map(([posName, scores]) => `${posName}: ${scores.avg}`)
-    .join(', ');
-  stratData.push([
-    'Versatile',
-    'FLEX VALUE',
-    p.name,
-    p.team2026,
-    p.bestAvg,
-    goodPositions
-  ]);
-});
-
-// ===== 6. Write sheets to xlsx =====
-// Add all sheets
-const wsOverall = XLSX.utils.aoa_to_sheet(overallData);
-
-// Set column widths
-wsOverall['!cols'] = [
-  { wch: 5 },   // Rank
-  { wch: 25 },  // Player
-  { wch: 6 },   // Team 2026
-  { wch: 6 },   // Team 2025
-  { wch: 6 },   // Games
-  { wch: 8 },   // AFL Pos
-  { wch: 15 },  // Best DT Position
-  { wch: 10 },  // Best DT Avg
-  { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 },  // Position avgs
-  { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 },  // Raw stats
-  { wch: 10 }, { wch: 8 }, { wch: 10 },  // Disposals, TOG, FP
-  { wch: 10 }, { wch: 8 }, { wch: 10 },  // Salary, Owned, DFS Pos
-  { wch: 10 }, { wch: 10 }  // 2024, 2023
-];
-
-XLSX.utils.book_append_sheet(wb, wsOverall, 'DT Draft Board');
-
-// Per-position sheets
-for (const [posName, data] of Object.entries(positionSheets)) {
-  const shortName = posName.replace('Full Forward', 'DT-FF')
-    .replace('Midfielder', 'DT-MID')
-    .replace('Offensive', 'DT-OFF')
-    .replace('Tall Forward', 'DT-TF')
-    .replace('Tackler', 'DT-TAK')
-    .replace('Ruck', 'DT-RUC');
-  const posWs = XLSX.utils.aoa_to_sheet(data);
-  posWs['!cols'] = [
-    { wch: 5 }, { wch: 25 }, { wch: 6 }, { wch: 6 }, { wch: 8 },
-    { wch: 10 }, { wch: 8 }, { wch: 8 },
-    { wch: 15 }, { wch: 10 },
-    { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 },
-    { wch: 10 }, { wch: 10 }
-  ];
-  XLSX.utils.book_append_sheet(wb, posWs, shortName);
-}
-
-// Dual position sheet
-const dualWs = XLSX.utils.aoa_to_sheet(dualData);
-dualWs['!cols'] = [
-  { wch: 5 }, { wch: 25 }, { wch: 6 }, { wch: 6 },
-  { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 12 },
-  { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }
-];
-XLSX.utils.book_append_sheet(wb, dualWs, 'DT-Dual Value');
-
-// Strategy sheet
-const stratWs = XLSX.utils.aoa_to_sheet(stratData);
-stratWs['!cols'] = [
-  { wch: 18 }, { wch: 15 }, { wch: 25 }, { wch: 6 }, { wch: 8 }, { wch: 60 }
-];
-XLSX.utils.book_append_sheet(wb, stratWs, 'DT-Strategy');
-
-// Save
-XLSX.writeFile(wb, './public/afl-fantasy-2026.xlsx');
-
-console.log('=== DRAFT GUIDE GENERATED ===');
-console.log(`Total players analysed: ${playerScores.length}`);
-console.log(`Sheets added: DT Draft Board, DT-FF, DT-MID, DT-OFF, DT-TF, DT-TAK, DT-RUC, DT-Dual Value, DT-Strategy`);
-console.log('');
-console.log('=== TOP 20 OVERALL (by best position score) ===');
-playerScores.slice(0, 20).forEach((p, i) => {
-  console.log(`${i+1}. ${p.name} (${p.team2026}) - ${p.bestPos}: ${p.bestAvg} | FF:${p.posScores['Full Forward'].avg} MID:${p.posScores['Midfielder'].avg} OFF:${p.posScores['Offensive'].avg} TF:${p.posScores['Tall Forward'].avg} TAK:${p.posScores['Tackler'].avg} RUC:${p.posScores['Ruck'].avg}`);
-});
-
-console.log('');
-console.log('=== TOP 5 PER POSITION ===');
-for (const posName of Object.keys(POSITION_FORMULAS)) {
-  console.log(`\n--- ${posName} ---`);
-  const sorted = [...playerScores].sort((a, b) => b.posScores[posName].avg - a.posScores[posName].avg);
-  sorted.slice(0, 5).forEach((p, i) => {
-    console.log(`  ${i+1}. ${p.name} (${p.team2026}) - ${p.posScores[posName].avg} avg (max: ${p.posScores[posName].max})`);
+  // --- DUAL POSITION VALUE (players who score well in 2+ positions) ---
+  const dualData = [[
+    'Rank', 'Player', `Team ${year}`, `${lastYear} Games`,
+    'Pos 1', 'Pos 1 Avg', 'Pos 2', 'Pos 2 Avg', 'Combined Value',
+    'FF', 'MID', 'OFF', 'TF', 'TAK', 'RUC'
+  ]];
+  const dualPlayers = playerScores.map(p => {
+    const sortedPos = Object.entries(p.posScores).sort((a, b) => b[1].avg - a[1].avg);
+    return { ...p, pos1: sortedPos[0], pos2: sortedPos[1], combinedValue: sortedPos[0][1].avg + sortedPos[1][1].avg };
+  }).sort((a, b) => b.combinedValue - a.combinedValue);
+  dualPlayers.slice(0, 100).forEach((p, i) => {
+    dualData.push([
+      i + 1, p.name, p.teamNow, p.games,
+      p.pos1[0], p.pos1[1].avg,
+      p.pos2[0], p.pos2[1].avg,
+      Math.round(p.combinedValue * 10) / 10,
+      ...posAvgs(p)
+    ]);
   });
+  sheets.push({
+    name: 'DT-Dual Value', rows: dualData,
+    cols: widths(5, 25, 6, 6, 15, 10, 15, 10, 12, 8, 8, 8, 8, 8, 8),
+  });
+
+  // --- DRAFT STRATEGY GUIDE ---
+  const stratData = [['Category', 'Recommendation', 'Player', 'Team', 'DT Avg', 'Notes']];
+
+  // Top pick per position
+  for (const posName of POS_NAMES) {
+    byPos(posName).slice(0, 3).forEach((p, i) => {
+      stratData.push([
+        `Top ${posName}`,
+        i === 0 ? 'MUST DRAFT' : i === 1 ? 'HIGH VALUE' : 'STRONG PICK',
+        p.name,
+        p.teamNow,
+        p.posScores[posName].avg,
+        `${p.games} games, Best pos: ${p.bestPos} (${p.bestAvg})`
+      ]);
+    });
+    stratData.push(['', '', '', '', '', '']); // spacer
+  }
+
+  // Versatile players (well above the pool average in 3+ positions)
+  stratData.push(['', '', '', '', '', '']);
+  stratData.push(['VERSATILE PICKS', 'Players scoring well in multiple DuzzaTip positions', '', '', '', '']);
+
+  const positionAverages = {};
+  for (const posName of POS_NAMES) {
+    const allScores = playerScores.map(p => p.posScores[posName].avg);
+    positionAverages[posName] = allScores.reduce((a, b) => a + b, 0) / allScores.length;
+  }
+  const goodAt = (p) => Object.entries(p.posScores)
+    .filter(([posName, scores]) => scores.avg > positionAverages[posName] * 1.5);
+  playerScores.filter(p => goodAt(p).length >= 3).slice(0, 15).forEach(p => {
+    stratData.push([
+      'Versatile',
+      'FLEX VALUE',
+      p.name,
+      p.teamNow,
+      p.bestAvg,
+      goodAt(p).map(([posName, scores]) => `${posName}: ${scores.avg}`).join(', ')
+    ]);
+  });
+  sheets.push({ name: 'DT-Strategy', rows: stratData, cols: widths(18, 15, 25, 6, 8, 60) });
+
+  return sheets;
 }
+
+// Add (or replace) the guide sheets in a workbook object.
+function addGuideSheets(wb, sheets) {
+  for (const { name, rows, cols } of sheets) {
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = cols;
+    upsertSheet(wb, name, ws);
+  }
+  return wb;
+}
+
+// ===== Console report =====
+function printReport(playerScores, sheets) {
+  console.log('=== DRAFT GUIDE GENERATED ===');
+  console.log(`Total players analysed: ${playerScores.length}`);
+  console.log(`Sheets written: ${sheets.map(s => s.name).join(', ')}`);
+  console.log('');
+  console.log('=== TOP 20 OVERALL (by best position score) ===');
+  playerScores.slice(0, 20).forEach((p, i) => {
+    console.log(`${i+1}. ${p.name} (${p.teamNow}) - ${p.bestPos}: ${p.bestAvg} | FF:${p.posScores['Full Forward'].avg} MID:${p.posScores['Midfielder'].avg} OFF:${p.posScores['Offensive'].avg} TF:${p.posScores['Tall Forward'].avg} TAK:${p.posScores['Tackler'].avg} RUC:${p.posScores['Ruck'].avg}`);
+  });
+
+  console.log('');
+  console.log('=== TOP 5 PER POSITION ===');
+  for (const posName of POS_NAMES) {
+    console.log(`\n--- ${posName} ---`);
+    const sorted = [...playerScores].sort((a, b) => b.posScores[posName].avg - a.posScores[posName].avg);
+    sorted.slice(0, 5).forEach((p, i) => {
+      console.log(`  ${i+1}. ${p.name} (${p.teamNow}) - ${p.posScores[posName].avg} avg (max: ${p.posScores[posName].max})`);
+    });
+  }
+}
+
+// ===== MongoDB (thin IO) =====
+async function loadInputs(db, year) {
+  const lastYear = year - 1;
+  const priorYear = year - 2;
+  const projection = { _id: 0, player_name: 1, team_name: 1, round: 1, timeOnGroundPercentage: 1,
+    dreamTeamPoints: 1, startingPosition: 1,
+    kicks: 1, handballs: 1, marks: 1, tackles: 1, hitouts: 1, goals: 1, behinds: 1 };
+  const [lastRows, priorRows, playerDocs] = await Promise.all([
+    db.collection(`${lastYear}_game_results`).find({}, { projection }).toArray(),
+    db.collection(`${priorYear}_game_results`).find({}, { projection }).toArray(),
+    db.collection(`${year}_players`).find({}, { projection: { _id: 0, player_name: 1, team_name: 1 } }).toArray(),
+  ]);
+  if (lastRows.length === 0) {
+    throw new Error(`No stats in ${lastYear}_game_results — nothing to rank players on.`);
+  }
+  if (playerDocs.length === 0) {
+    throw new Error(`${year}_players is empty — run: node update-player-list.js --year=${year}`);
+  }
+  return { lastRows, priorRows, playerDocs };
+}
+
+async function main() {
+  require('dotenv').config({ path: '.env.local' });
+  const { MongoClient } = require('mongodb');
+
+  const YEAR = CURRENT_YEAR;
+  const LAST_YEAR = YEAR - 1;
+  const PRIOR_YEAR = YEAR - 2;
+
+  console.log(`DuzzaTip ${YEAR} draft guide — scoring ${LAST_YEAR} games\n`);
+  if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is not set (.env.local)');
+  const client = new MongoClient(process.env.MONGODB_URI, {
+    serverApi: { version: '1', strict: true, deprecationErrors: true },
+    connectTimeoutMS: 10000,
+  });
+
+  let inputs;
+  try {
+    await client.connect();
+    inputs = await loadInputs(client.db('afl_database'), YEAR);
+  } finally {
+    await client.close();
+  }
+
+  const playerScores = buildGuidePlayers(inputs);
+  if (playerScores.length === 0) {
+    throw new Error(`No ${YEAR}_players name matches a player with 3+ games in ${LAST_YEAR}_game_results.`);
+  }
+  const sheets = buildGuideSheets(playerScores, { year: YEAR, lastYear: LAST_YEAR, priorYear: PRIOR_YEAR });
+
+  const file = outputFile(YEAR);
+  const wb = fs.existsSync(file) ? XLSX.readFile(file) : XLSX.utils.book_new();
+  addGuideSheets(wb, sheets);
+  XLSX.writeFile(wb, file);
+
+  printReport(playerScores, sheets);
+  console.log(`\nSaved ${path.relative(process.cwd(), file)}`);
+}
+
+if (require.main === module) {
+  main().catch(e => { console.error(e.message); process.exit(1); });
+}
+
+module.exports = { POSITION_FORMULAS, buildGuidePlayers, buildGuideSheets, addGuideSheets };
